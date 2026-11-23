@@ -1,5 +1,5 @@
 /**
- * Global default playback settings (Stream Quality, Playback Speed, Pinned Poster PIP, Auto Refill, Smart Start, Patrol Mode)
+ * Global default playback settings (Stream Quality, Playback Speed, Pinned Poster PIP, Auto Refill, Patrol Mode)
  */
 
 // 画质 / 倍速档位统一从 qualityPresets 引用并转发（历史导入路径兼容）
@@ -32,7 +32,6 @@ export function getPlaybackDefaults() {
       showPinnedPoster: true,
       autoRefill: false,
       autoDirectFallback: true,
-      smartStart: false,
       patrolMode: false,
       patrolIntervalSeconds: 45,
       gyroSweepDeg: 90,
@@ -49,7 +48,6 @@ export function getPlaybackDefaults() {
         showPinnedPoster: parsed.showPinnedPoster !== undefined ? !!parsed.showPinnedPoster : true,
         autoRefill: !!parsed.autoRefill,
         autoDirectFallback: parsed.autoDirectFallback !== undefined ? !!parsed.autoDirectFallback : true,
-        smartStart: !!parsed.smartStart,
         patrolMode: !!parsed.patrolMode,
         patrolIntervalSeconds: Number(parsed.patrolIntervalSeconds) || 45,
         gyroSweepDeg: Number(parsed.gyroSweepDeg) || 90,
@@ -63,7 +61,6 @@ export function getPlaybackDefaults() {
     showPinnedPoster: true,
     autoRefill: false,
     autoDirectFallback: true,
-    smartStart: false,
     patrolMode: false,
     patrolIntervalSeconds: 45,
     gyroSweepDeg: 90,

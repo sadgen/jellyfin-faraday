@@ -12,7 +12,6 @@ describe('playbackDefaults preferences', () => {
     expect(defaults.speed).toBe(1.0);
     expect(defaults.showPinnedPoster).toBe(true);
     expect(defaults.autoRefill).toBe(false);
-    expect(defaults.smartStart).toBe(false);
     expect(defaults.patrolMode).toBe(false);
     expect(defaults.patrolIntervalSeconds).toBe(45);
     expect(defaults.mobileOpenMode).toBe('crop');
@@ -33,7 +32,6 @@ describe('playbackDefaults preferences', () => {
       speed: 1.5,
       showPinnedPoster: false,
       autoRefill: true,
-      smartStart: true,
       patrolMode: true,
       patrolIntervalSeconds: 60
     });
@@ -42,14 +40,12 @@ describe('playbackDefaults preferences', () => {
     expect(updated.speed).toBe(1.5);
     expect(updated.showPinnedPoster).toBe(false);
     expect(updated.autoRefill).toBe(true);
-    expect(updated.smartStart).toBe(true);
     expect(updated.patrolMode).toBe(true);
     expect(updated.patrolIntervalSeconds).toBe(60);
 
     const reloaded = getPlaybackDefaults();
     expect(reloaded.quality).toBe('4000000');
     expect(reloaded.speed).toBe(1.5);
-    expect(reloaded.smartStart).toBe(true);
     expect(reloaded.patrolMode).toBe(true);
     expect(reloaded.patrolIntervalSeconds).toBe(60);
   });

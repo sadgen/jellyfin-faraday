@@ -353,7 +353,7 @@ const MediaCard = memo(function MediaCard({
     onPlay(item, trickplayTime);
   }, [isSelecting, isSeries, item, onOpenDetail, onPlay, onToggleSelect, trickplayTime, toggleInlinePause]);
 
-  // 中键点击海报：从头开始播放（startSecond=0 为显式起播点，忽略续播/智能跳过；
+  // 中键点击海报：从头开始播放（startSecond=0 为显式起播点，忽略续播；
   // 剧集由上层解析为 NextUp/第一集后同样从 0 起播）
   const handleCardAuxClick = useCallback((e) => {
     if (e.button !== 1) return;
@@ -2549,29 +2549,7 @@ export default function LibraryView({
                     </button>
                   </div>
 
-                  {/* 6. Smart Start (智能正片起播) */}
-                  <div className="flex items-center justify-between pt-1 border-t border-white/10">
-                    <div className="flex flex-col">
-                      <span className="text-[11px] text-gray-200 font-medium">🎯 智能跳前奏起播</span>
-                      <span className="text-[9px] text-gray-400">优先识别片头章节，智能跳过开场冗余前奏起播</span>
-                    </div>
-                    <button
-                      onClick={() => {
-                        const nextVal = !playbackDefaults.smartStart;
-                        const updated = setPlaybackDefaults({ smartStart: nextVal });
-                        setPlaybackDefaultsState(updated);
-                      }}
-                      className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
-                        playbackDefaults.smartStart
-                          ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-md shadow-cyan-400/40'
-                          : 'bg-slate-800 hover:bg-slate-700 text-gray-400 hover:text-white border border-white/15'
-                      }`}
-                    >
-                      {playbackDefaults.smartStart ? '已开启' : '已关闭'}
-                    </button>
-                  </div>
-
-                  {/* 7. Patrol Mode (霓虹巡更轮播) */}
+                  {/* 6. Patrol Mode (霓虹巡更轮播) */}
                   <div className="flex flex-col gap-1.5 pt-1 border-t border-white/10">
                     <div className="flex items-center justify-between">
                       <div className="flex flex-col">
@@ -2615,7 +2593,7 @@ export default function LibraryView({
                     )}
                   </div>
 
-                  {/* 8. Media Stacking Toggle */}
+                  {/* 7. Media Stacking Toggle */}
                   <div className="flex items-center justify-between pt-1 border-t border-white/10">
                     <div className="flex flex-col">
                       <span className="text-[11px] text-gray-200 font-medium">📦 自制切片智能聚合</span>
@@ -3621,8 +3599,20 @@ export default function LibraryView({
                     onSearchChange(person.Name);
                     handleSubTabChange('items');
                   }}
+                  onAuxClick={(e) => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const serverUrl = (jellyfin.auth?.serverUrl || '').replace(/\/+$/, '');
+                    if (!serverUrl) return;
+                    const serverId = jellyfin.auth?.serverId;
+                    const url = serverId
+                      ? `${serverUrl}/web/index.html#!/item?id=${encodeURIComponent(person.Id)}&serverId=${encodeURIComponent(serverId)}`
+                      : `${serverUrl}/web/#/details?id=${encodeURIComponent(person.Id)}`;
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
                   className="group flex flex-col bg-slate-900/50 rounded-2xl overflow-hidden border border-white/5 hover:border-cyan-500/40 hover:-translate-y-1 hover:shadow-xl hover:shadow-cyan-500/10 transition cursor-pointer"
-                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}`}
+                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}；中键在 Jellyfin 原生页打开演员详情`}
                 >
                   <div className="relative aspect-square bg-black/60 overflow-hidden">
                     {imgUrl ? (

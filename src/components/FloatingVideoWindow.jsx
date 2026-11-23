@@ -13,7 +13,6 @@ import { useViewport } from '../hooks/useViewport';
 import { SEEK_SPEED_OPTIONS, getStoredSeekSpeed, setStoredSeekSpeed, getSeekStepSeconds } from '../utils/seekSettings';
 import { createSeekLock } from '../utils/seekLock';
 import { getPlaybackDefaults } from '../utils/playbackDefaults';
-import { calculateSmartStartTime } from '../utils/smartStartHelper';
 import { QUALITY_OPTIONS, PLAYBACK_SPEED_OPTIONS } from '../utils/qualityPresets';
 import TrickplayScrubberThumbnail from './TrickplayScrubberThumbnail';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
@@ -490,7 +489,7 @@ export default function FloatingVideoWindow({
     return () => window.removeEventListener('faraday:playback_defaults_changed', handleDefaultsChanged);
   }, []);
 
-  // 原生侧会话提示（智能跳前奏等）：经桥转成窗内 toast（与旧原生覆盖层同观感）
+  // 原生侧会话提示：经桥转成窗内 toast（与旧原生覆盖层同观感）
   useEffect(() => {
     if (!isNativePlayerAvailable()) return undefined;
     const onNote = (e) => {
@@ -562,7 +561,6 @@ export default function FloatingVideoWindow({
   const [seekFrameSnapshot, setSeekFrameSnapshot] = useState(null);
   const [hasError, setHasError] = useState(false);
   const [errorDetails, setErrorDetails] = useState('');
-  const [smartStartToast, setSmartStartToast] = useState('');
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const moreMenuBtnRef = useRef(null);
   const [moreMenuPos, setMoreMenuPos] = useState(null);
@@ -1103,20 +1101,19 @@ export default function FloatingVideoWindow({
     if (!videoEl) return;
     controller.attachVideo(videoEl);
 
-    // 版本切换交接进度：优先于续播/智能起播（切版本 = 同一部片换个格式继续看）
+    // 版本切换交接进度：优先于续播（切版本 = 同一部片换个格式继续看）
     const versionSwitchPos = versionSwitchPosRef.current;
     versionSwitchPosRef.current = null;
     const isVersionSwitchSeek = versionSwitchPos !== null && versionSwitchPos > 0;
 
-    // Determine initial seek time: Trickplay click time > server resumeTicks > smartStart > 0
+    // Determine initial seek time: version switch > trickplay click time > server resumeTicks > 0
+    const explicitStartSecond = windowData.startSecond;
+    const resumeTicks = currentPlayingPart.UserData?.PlaybackPositionTicks;
     let initialSeekTime = isVersionSwitchSeek
       ? versionSwitchPos
-      : calculateSmartStartTime(currentPlayingPart, {
-          explicitStartSecond: windowData.startSecond,
-          smartStartEnabled: playbackDefaultsRef.current.smartStart
-        });
-    const isExplicitSeek = isVersionSwitchSeek || (windowData.startSecond !== undefined && windowData.startSecond !== null);
-    const isResumeSeek = isVersionSwitchSeek || !!currentPlayingPart.UserData?.PlaybackPositionTicks;
+      : (explicitStartSecond !== undefined && explicitStartSecond !== null && !isNaN(explicitStartSecond))
+        ? Math.max(0, Number(explicitStartSecond))
+        : (typeof resumeTicks === 'number' && resumeTicks > 0 ? resumeTicks / 10000000 : 0);
 
     // Auto-detect VR Video format (pure 2D vs 3D-to-2D vs true VR)
     // 换片重置手动退出标记
@@ -1135,21 +1132,9 @@ export default function FloatingVideoWindow({
     }
 
     const onLoadedMetadata = () => {
-      let targetSeek = initialSeekTime;
-      if (targetSeek === 0 && !isExplicitSeek && !isResumeSeek && playbackDefaultsRef.current.smartStart) {
-        targetSeek = calculateSmartStartTime(currentPlayingPart, {
-          smartStartEnabled: true,
-          duration: videoEl.duration
-        });
-        initialSeekTime = targetSeek;
-      }
-
+      const targetSeek = initialSeekTime;
       if (targetSeek > 0 && !controller.isTranscoding() && videoEl) {
         videoEl.currentTime = targetSeek;
-      }
-      if (targetSeek > 0 && !isExplicitSeek && !isResumeSeek && playbackDefaultsRef.current.smartStart) {
-        setSmartStartToast(`🎯 已智能跳过前奏起播 (${formatTime(targetSeek)})`);
-        setTimeout(() => setSmartStartToast(''), 3000);
       }
       // Re-verify with decoded video dimensions
       const vrCheck = detectVrVideo(currentPlayingPart, videoEl);
@@ -2567,13 +2552,6 @@ export default function FloatingVideoWindow({
           </div>
         </>
 
-      )}
-
-      {/* 智能跳前奏起播 提示 */}
-      {smartStartToast && (
-        <div className="absolute top-11 left-1/2 -translate-x-1/2 z-50 px-3 py-1 rounded-full bg-[#0d131f]/95 border border-cyan-400 text-cyan-300 text-[11px] font-bold shadow-xl shadow-cyan-500/30 backdrop-blur-md flex items-center gap-1.5 pointer-events-none animate-in fade-in zoom-in-95 duration-150">
-          <span>{smartStartToast}</span>
-        </div>
       )}
 
       {/* SE Corner Resizer Handle (Bottom-Right) */}

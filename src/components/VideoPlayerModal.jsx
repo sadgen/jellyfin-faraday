@@ -24,7 +24,6 @@ import { QUALITY_OPTIONS, PLAYBACK_SPEED_OPTIONS } from '../utils/qualityPresets
 import { SEEK_SPEED_OPTIONS, getStoredSeekSpeed, setStoredSeekSpeed, getSeekStepSeconds } from '../utils/seekSettings';
 import { createSeekLock } from '../utils/seekLock';
 import { getPlaybackDefaults } from '../utils/playbackDefaults';
-import { calculateSmartStartTime } from '../utils/smartStartHelper';
 import { PlaybackSessionController } from '../utils/playbackSessionController';
 import {
   Play, Pause, Maximize,
@@ -91,7 +90,7 @@ export default function VideoPlayerModal({
     return () => window.removeEventListener('faraday:playback_defaults_changed', handleDefaultsChanged);
   }, []);
 
-  // 原生侧会话提示（智能跳前奏等）：经桥转成窗内 toast（与旧原生覆盖层同观感）
+  // 原生侧会话提示：经桥转成窗内 toast（与旧原生覆盖层同观感）
   useEffect(() => {
     if (!isNativePlayerAvailable()) return undefined;
     const onNote = (e) => {
@@ -699,37 +698,24 @@ export default function VideoPlayerModal({
 
     hasCountedPlayRef.current = false;
 
-    // 版本切换交接进度：优先于续播/智能起播（切版本 = 同一部片换个格式继续看）
+    // 版本切换交接进度：优先于续播（切版本 = 同一部片换个格式继续看）
     const versionSwitchPos = versionSwitchPosRef.current;
     versionSwitchPosRef.current = null;
     const isVersionSwitchSeek = versionSwitchPos !== null && versionSwitchPos > 0;
 
-    // Determine initial seek time: Trickplay click time > server resumeTicks > smartStart > 0
+    // Determine initial seek time: version switch > trickplay click time > server resumeTicks > 0
+    const explicitStartSecond = item.startSecond;
+    const resumeTicks = item.UserData?.PlaybackPositionTicks;
     let initialSeekTime = isVersionSwitchSeek
       ? versionSwitchPos
-      : calculateSmartStartTime(item, {
-          explicitStartSecond: item.startSecond,
-          smartStartEnabled: playbackDefaultsRef.current.smartStart
-        });
-    const isExplicitSeek = isVersionSwitchSeek || (item.startSecond !== undefined && item.startSecond !== null);
-    const isResumeSeek = isVersionSwitchSeek || !!item.UserData?.PlaybackPositionTicks;
+      : (explicitStartSecond !== undefined && explicitStartSecond !== null && !isNaN(explicitStartSecond))
+        ? Math.max(0, Number(explicitStartSecond))
+        : (typeof resumeTicks === 'number' && resumeTicks > 0 ? resumeTicks / 10000000 : 0);
 
     const onLoadedMetadata = () => {
-      let targetSeek = initialSeekTime;
-      if (targetSeek === 0 && !isExplicitSeek && !isResumeSeek && playbackDefaultsRef.current.smartStart) {
-        targetSeek = calculateSmartStartTime(item, {
-          smartStartEnabled: true,
-          duration: videoEl.duration
-        });
-        initialSeekTime = targetSeek;
-      }
-
+      const targetSeek = initialSeekTime;
       if (targetSeek > 0 && !controller.isTranscoding() && videoEl) {
         videoEl.currentTime = targetSeek;
-      }
-      if (targetSeek > 0 && !isExplicitSeek && !isResumeSeek && playbackDefaultsRef.current.smartStart) {
-        setSmoothToast(`🎯 已智能跳过前奏起播 (${formatTime(targetSeek)})`);
-        setTimeout(() => setSmoothToast(''), 3000);
       }
       const vrCheck = detectVrVideo(item, videoEl);
       if (vrCheck.isVr && !isNativePlayerAvailable()) {

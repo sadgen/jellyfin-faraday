@@ -1376,6 +1376,9 @@ export default function LibraryView({
   onSelectView,
   searchKeyword,
   onSearchChange,
+  actorFilter = null,
+  onActorFilter,
+  onClearActorFilter,
   statusFilter,
   onStatusFilterChange,
   sortMethod,
@@ -1752,6 +1755,88 @@ export default function LibraryView({
     }
     setActorRefreshKey(v => v + 1);
   }, [selectedViewId, actorCacheKey]);
+
+  // 搜索栏演员联想：输入时查 Persons，回车/点击生成固定演员块（PersonId）
+  const searchInputRef = useRef(null);
+  const [actorSuggestions, setActorSuggestions] = useState([]);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestIndex, setSuggestIndex] = useState(-1);
+  const [suggestRect, setSuggestRect] = useState(null);
+
+  useEffect(() => {
+    const term = (searchKeyword || '').trim();
+    if (actorFilter || !term) {
+      setActorSuggestions([]);
+      setSuggestOpen(false);
+      setSuggestIndex(-1);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      jellyfin.searchPersons(term, selectedViewId, 8).then(list => {
+        if (cancelled) return;
+        const lower = term.toLowerCase();
+        const filtered = (list || [])
+          .filter(p => p?.Id && p?.Name && p.Name.toLowerCase().includes(lower))
+          .slice(0, 8);
+        const exactIdx = filtered.findIndex(p => p.Name.toLowerCase() === lower);
+        setActorSuggestions(filtered);
+        setSuggestOpen(filtered.length > 0);
+        setSuggestIndex(exactIdx >= 0 ? exactIdx : -1);
+      }).catch(() => {
+        if (!cancelled) {
+          setActorSuggestions([]);
+          setSuggestOpen(false);
+          setSuggestIndex(-1);
+        }
+      });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [searchKeyword, selectedViewId, actorFilter]);
+
+  useEffect(() => {
+    if (!suggestOpen) return;
+    const update = () => {
+      const r = searchInputRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.min(Math.max(r.width, 220), window.innerWidth - 16);
+      const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8);
+      setSuggestRect({ left, top: r.bottom + 4, width });
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [suggestOpen, searchKeyword]);
+
+  const applyActorSuggestion = useCallback((person) => {
+    if (!person?.Id) return;
+    onActorFilter?.(person);
+    setSuggestOpen(false);
+    setActorSuggestions([]);
+    setSuggestIndex(-1);
+  }, [onActorFilter]);
+
+  const handleSearchKeyDown = useCallback((e) => {
+    if (e.key === 'Escape') {
+      setSuggestOpen(false);
+      return;
+    }
+    if (!suggestOpen || actorSuggestions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSuggestIndex(i => Math.min(i + 1, actorSuggestions.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSuggestIndex(i => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter' && suggestIndex >= 0) {
+      e.preventDefault();
+      applyActorSuggestion(actorSuggestions[suggestIndex]);
+    }
+  }, [suggestOpen, actorSuggestions, suggestIndex, applyActorSuggestion]);
 
   // Progressive Lazy Loading (80 initial + 60 on scroll)
   const [visibleCount, setVisibleCount] = useState(80);
@@ -2925,25 +3010,82 @@ export default function LibraryView({
 
         {/* Row 2/3: Search, Filters & Sorting Bar: Auto-resizing Search Bar tiling smoothly */}
         <div className="flex items-center gap-1.5 sm:gap-2 text-xs pt-0.5 min-w-0 flex-nowrap overflow-x-auto no-scrollbar">
-          {/* Auto-expanding Search Input */}
+          {/* Auto-expanding Search Input / 固定演员块 */}
           <div className="relative flex-1 min-w-[120px] sm:min-w-[180px] max-w-full sm:max-w-md flex-shrink">
-            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-            <input
-              type="text"
-              value={searchKeyword}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="搜索视频 / 演员..."
-              className="w-full pl-7 sm:pl-8 pr-6 py-1 sm:py-1.5 rounded-xl bg-black/50 border border-white/10 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-cyan-400 focus:bg-black/80 transition"
-            />
-            {searchKeyword && (
-              <button
-                onClick={() => onSearchChange('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition"
-              >
-                <X size={11} />
-              </button>
+            {actorFilter ? (
+              <div className="flex items-center gap-1.5 min-h-[28px] px-2 py-1 rounded-xl bg-cyan-500/10 border border-cyan-500/40 text-cyan-200">
+                <Users size={12} className="flex-shrink-0 text-cyan-300" />
+                <span className="text-[9px] uppercase tracking-wide text-cyan-400/80 flex-shrink-0">演员</span>
+                <span className="truncate text-xs font-semibold">{actorFilter.Name}</span>
+                <button
+                  onClick={() => onClearActorFilter?.()}
+                  className="ml-auto p-0.5 rounded text-cyan-300/80 hover:text-white hover:bg-white/10 transition flex-shrink-0"
+                  title="清除演员筛选"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            ) : (
+              <>
+                <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchKeyword}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  onKeyDown={handleSearchKeyDown}
+                  onFocus={() => { if (actorSuggestions.length > 0) setSuggestOpen(true); }}
+                  onBlur={() => setTimeout(() => setSuggestOpen(false), 120)}
+                  placeholder="搜索视频 / 演员..."
+                  className="w-full pl-7 sm:pl-8 pr-6 py-1 sm:py-1.5 rounded-xl bg-black/50 border border-white/10 text-white text-xs placeholder-gray-500 focus:outline-none focus:border-cyan-400 focus:bg-black/80 transition"
+                />
+                {searchKeyword && (
+                  <button
+                    onClick={() => { onSearchChange(''); setSuggestOpen(false); }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </>
             )}
           </div>
+
+          {/* 演员联想浮层：portal 到 body，避免被工具栏 overflow 裁切 */}
+          {!actorFilter && suggestOpen && suggestRect && actorSuggestions.length > 0 && createPortal(
+            <div
+              className="fixed z-[9999] max-h-64 overflow-y-auto rounded-xl border border-white/10 bg-[#0d131f]/95 bg-clip-padding p-1 shadow-2xl backdrop-blur-md"
+              style={{ left: suggestRect.left, top: suggestRect.top, width: suggestRect.width }}
+            >
+              {actorSuggestions.map((p, idx) => {
+                const avatar = p.ImageTags?.Primary
+                  ? jellyfin.getImageUrl(p.Id, p.ImageTags.Primary, 'Primary', 80, 85)
+                  : '';
+                return (
+                  <button
+                    key={p.Id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyActorSuggestion(p)}
+                    className={`w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                      idx === suggestIndex ? 'bg-cyan-500/20 text-cyan-200' : 'text-gray-300 hover:bg-white/5'
+                    }`}
+                  >
+                    <span className="w-7 h-7 rounded-full overflow-hidden bg-black/60 border border-white/10 flex-shrink-0">
+                      {avatar ? (
+                        <img src={avatar} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <span className="w-full h-full flex items-center justify-center text-gray-500"><Users size={13} /></span>
+                      )}
+                    </span>
+                    <span className="truncate text-xs font-medium">{p.Name}</span>
+                    <span className="ml-auto text-[10px] text-gray-500 flex-shrink-0">演员</span>
+                  </button>
+                );
+              })}
+            </div>,
+            document.body
+          )}
 
           {/* 手机端：筛选下拉菜单（桌面端隐藏，防止按钮过多溢出） */}
           {isPhoneLike ? (
@@ -3659,7 +3801,8 @@ export default function LibraryView({
                 <div
                   key={person.Id}
                   onClick={() => {
-                    onSearchChange(person.Name);
+                    if (onActorFilter) onActorFilter(person);
+                    else onSearchChange(person.Name);
                     handleSubTabChange('items');
                   }}
                   onAuxClick={(e) => {

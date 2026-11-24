@@ -60,6 +60,9 @@ export default function App() {
   });
 
   const [searchKeyword, setSearchKeyword] = useState('');
+  // 固定演员筛选：{ Id, Name }；与文本搜索互斥，由 PersonId 精确过滤
+  const [actorFilter, setActorFilter] = useState(null);
+  const actorFilterRef = useRef(null);
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedGenre, setSelectedGenre] = useState('');
   const [selectedYear, setSelectedYear] = useState('');
@@ -130,6 +133,9 @@ export default function App() {
 
   // Change View & Persist
   const handleSelectView = (viewId) => {
+    actorFilterRef.current = null;
+    setActorFilter(null);
+    setSearchKeyword('');
     setSelectedViewId(viewId);
     localStorage.setItem(STORAGE_KEY_VIEW, viewId);
   };
@@ -372,12 +378,99 @@ export default function App() {
     }
   }, []);
 
+  // 固定演员筛选：按 PersonId 拉作品，与文本搜索互斥
+  const fetchActorMedia = useCallback(async (actor) => {
+    if (!jellyfin.auth.isConfigured || !selectedViewId || !actor?.Id) return;
+    const requestId = ++fetchRequestIdRef.current;
+    setIsLoading(true);
+    setErrorText('');
+    try {
+      const targetView = (userViewsRef.current || []).find(v => v.Id === selectedViewId);
+      const isTvLibrary = targetView?.CollectionType === 'tvshows';
+      const includeItemTypes = isTvLibrary ? 'Series' : (selectedViewId === 'all' ? 'Movie,Series,Video' : 'Movie,Video,Episode');
+      const data = await jellyfin.queryMediaPage({
+        parentId: selectedViewId,
+        personIds: actor.Id,
+        statusFilter: 'all',
+        sortMethod,
+        includeItemTypes,
+        startIndex: 0,
+        limit: 0
+      });
+      if (requestId !== fetchRequestIdRef.current) return;
+      const items = sortMediaItems(data.Items || [], sortMethod);
+      setMediaItems(items);
+      setTotalRecordCount(items.length);
+    } catch (err) {
+      if (requestId === fetchRequestIdRef.current) {
+        setErrorText(err.message || '获取演员作品失败');
+      }
+    } finally {
+      if (requestId === fetchRequestIdRef.current) setIsLoading(false);
+    }
+  }, [selectedViewId, sortMethod]);
+
+  const handleActorFilter = useCallback((actor) => {
+    if (!actor?.Id) return;
+    actorFilterRef.current = actor;
+    setActorFilter(actor);
+    setSearchKeyword('');
+    setStatusFilter('all');
+    setSelectedGenre('');
+    setSelectedYear('');
+    setSelectedLetter('');
+    fetchActorMedia(actor);
+  }, [fetchActorMedia]);
+
+  const handleClearActorFilter = useCallback(() => {
+    actorFilterRef.current = null;
+    setActorFilter(null);
+    setSearchKeyword('');
+  }, []);
+
+  const handleSearchChange = useCallback((value) => {
+    if (actorFilterRef.current) {
+      actorFilterRef.current = null;
+      setActorFilter(null);
+    }
+    setSearchKeyword(value);
+  }, []);
+
+  const clearActorFilterForControl = useCallback(() => {
+    if (actorFilterRef.current) {
+      actorFilterRef.current = null;
+      setActorFilter(null);
+      setSearchKeyword('');
+    }
+  }, []);
+
+  const handleStatusFilterChange = useCallback((value) => {
+    clearActorFilterForControl();
+    setStatusFilter(value);
+  }, [clearActorFilterForControl]);
+
+  const handleGenreChange = useCallback((value) => {
+    clearActorFilterForControl();
+    setSelectedGenre(value);
+  }, [clearActorFilterForControl]);
+
+  const handleYearChange = useCallback((value) => {
+    clearActorFilterForControl();
+    setSelectedYear(value);
+  }, [clearActorFilterForControl]);
+
+  const handleLetterChange = useCallback((value) => {
+    clearActorFilterForControl();
+    setSelectedLetter(value);
+  }, [clearActorFilterForControl]);
+
   // Debounced search / filter trigger
   const searchTimeoutRef = useRef(null);
   const isFirstMountRef = useRef(true);
 
   useEffect(() => {
     if (!jellyfin.auth.isConfigured || !selectedViewId) return;
+    if (actorFilterRef.current) return; // 固定演员筛选由 handleActorFilter 单独拉取
 
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
 
@@ -391,7 +484,7 @@ export default function App() {
     return () => {
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     };
-  }, [selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter, fetchAllMedia]);
+  }, [selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter, actorFilter, fetchAllMedia]);
 
   // 手机判定：窄屏或触屏设备（横屏手机 innerWidth 超 768 也要默认取中）
   const isPhoneViewport = () =>
@@ -1112,6 +1205,8 @@ export default function App() {
     setIsAuthenticated(true);
     setMediaItems([]);
     setTotalRecordCount(0);
+    actorFilterRef.current = null;
+    setActorFilter(null);
     setSearchKeyword('');
     setStatusFilter('all');
     setSelectedGenre('');
@@ -1149,6 +1244,8 @@ export default function App() {
     setIsAuthenticated(false);
     setMediaItems([]);
     setTotalRecordCount(0);
+    actorFilterRef.current = null;
+    setActorFilter(null);
     setUserViews([]);
     setFloatingWindows([]);
     localStorage.removeItem(STORAGE_KEY_VIEW);
@@ -1164,13 +1261,17 @@ export default function App() {
     try {
       await jellyfin.refreshLibrary(selectedViewId);
       await new Promise(r => setTimeout(r, 1200));
-      await fetchAllMedia(selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter);
+      if (actorFilterRef.current) {
+        await fetchActorMedia(actorFilterRef.current);
+      } else {
+        await fetchAllMedia(selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter);
+      }
     } catch (err) {
       console.error('Failed to refresh library metadata on server:', err);
     } finally {
       setIsLoading(false);
     }
-  }, [selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter, fetchAllMedia]);
+  }, [selectedViewId, searchKeyword, statusFilter, sortMethod, selectedGenre, selectedYear, selectedLetter, fetchAllMedia, fetchActorMedia]);
 
   return (
     <ErrorBoundary>
@@ -1199,17 +1300,20 @@ export default function App() {
             selectedViewId={selectedViewId}
             onSelectView={handleSelectView}
             searchKeyword={searchKeyword}
-            onSearchChange={setSearchKeyword}
+            onSearchChange={handleSearchChange}
+            actorFilter={actorFilter}
+            onActorFilter={handleActorFilter}
+            onClearActorFilter={handleClearActorFilter}
             statusFilter={statusFilter}
-            onStatusFilterChange={setStatusFilter}
+            onStatusFilterChange={handleStatusFilterChange}
             sortMethod={sortMethod}
             onSortMethodChange={handleSortMethodChange}
             selectedGenre={selectedGenre}
-            onSelectGenre={setSelectedGenre}
+            onSelectGenre={handleGenreChange}
             selectedYear={selectedYear}
-            onSelectYear={setSelectedYear}
+            onSelectYear={handleYearChange}
             selectedLetter={selectedLetter}
-            onSelectLetter={setSelectedLetter}
+            onSelectLetter={handleLetterChange}
             autoRefillFloatingWindows={autoRefillFloatingWindows}
             onToggleAutoRefill={handleToggleAutoRefill}
             onFilteredItemsChange={handleFilteredItemsChange}
@@ -1373,7 +1477,7 @@ export default function App() {
               }
             }}
             onOpenDetail={(item) => setDetailItem(item)}
-            onSearchPerson={(name) => { setDetailItem(null); setSearchKeyword(name); }}
+            onSearchPerson={(name) => { setDetailItem(null); handleSearchChange(name); }}
           />
         )}
 

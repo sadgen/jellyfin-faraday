@@ -1746,6 +1746,12 @@ export default function LibraryView({
     });
   }, [aggregatedActors, actorMinCount, actorMaxCount]);
 
+  // 隐形框选：拖过即加入合集，不画选择框（框选过程中的选中描边本身就是反馈）
+  const actorGridRef = useRef(null);
+  const visibleActorsRef = useRef([]);
+  const suppressActorClickRef = useRef(false);
+  useEffect(() => { visibleActorsRef.current = visibleActors; }, [visibleActors]);
+
   const setCountPreset = useCallback((min, max) => {
     setActorMinCount(min == null ? '' : String(min));
     setActorMaxCount(max == null ? '' : String(max));
@@ -1765,6 +1771,21 @@ export default function LibraryView({
       : [...prev, { Id: person.Id, Name: person.Name, ImageTags: person.ImageTags }]);
   }, []);
 
+  const allVisibleSelected = visibleActors.length > 0 && visibleActors.every(p => selectedActors.some(a => a.Id === p.Id));
+  const toggleSelectAllVisible = useCallback(() => {
+    setSelectedActors(prev => {
+      if (visibleActors.length > 0 && visibleActors.every(p => prev.some(a => a.Id === p.Id))) {
+        const ids = new Set(visibleActors.map(p => p.Id));
+        return prev.filter(a => !ids.has(a.Id));
+      }
+      const map = new Map(prev.map(a => [a.Id, a]));
+      visibleActors.forEach(p => {
+        if (!map.has(p.Id)) map.set(p.Id, { Id: p.Id, Name: p.Name, ImageTags: p.ImageTags });
+      });
+      return Array.from(map.values());
+    });
+  }, [visibleActors]);
+
   const applyActorCollection = useCallback(() => {
     if (!selectedActors.length) return;
     if (onActorFilter) onActorFilter(selectedActors);
@@ -1774,6 +1795,85 @@ export default function LibraryView({
 
   // 换库后已选演员作废，避免把别的库的 PersonId 带进合集
   useEffect(() => { setSelectedActors([]); }, [selectedViewId]);
+
+  // 框选：鼠标按住拖动 / 触屏长按后拖动，矩形扫过的演员依次加入合集；不画选框
+  useEffect(() => {
+    if (activeSubTab !== 'persons') return;
+    const el = actorGridRef.current;
+    if (!el) return;
+    let down = false, marquee = false, sx = 0, sy = 0, longPressTimer = null, lastKey = '', movedOnce = false;
+    const clearLongPress = () => {
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    };
+    const onDown = (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target.closest?.('button, input, a')) return;
+      down = true; marquee = false; lastKey = ''; movedOnce = false;
+      sx = e.clientX; sy = e.clientY;
+      if (e.pointerType !== 'mouse') {
+        // 触屏短按/滑动保持原有点击与滚动；长按 350ms 才进入框选
+        longPressTimer = setTimeout(() => { if (down) marquee = true; }, 350);
+      }
+    };
+    const onMove = (e) => {
+      if (!down) return;
+      const dist = Math.abs(e.clientX - sx) + Math.abs(e.clientY - sy);
+      if (!marquee) {
+        if (e.pointerType !== 'mouse') { clearLongPress(); down = false; return; }
+        if (dist < 12) return;
+        marquee = true;
+      }
+      if (e.cancelable) e.preventDefault();
+      movedOnce = true;
+      const l = Math.min(sx, e.clientX), r = Math.max(sx, e.clientX);
+      const t = Math.min(sy, e.clientY), b = Math.max(sy, e.clientY);
+      const hitIds = [];
+      el.querySelectorAll('[data-actor-id]').forEach(card => {
+        const rect = card.getBoundingClientRect();
+        if (rect.right >= l && rect.left <= r && rect.bottom >= t && rect.top <= b) {
+          hitIds.push(card.getAttribute('data-actor-id'));
+        }
+      });
+      hitIds.sort();
+      const key = hitIds.join(',');
+      if (key === lastKey) return;
+      lastKey = key;
+      const hitSet = new Set(hitIds);
+      setSelectedActors(prev => {
+        const map = new Map(prev.map(a => [a.Id, a]));
+        let changed = false;
+        hitSet.forEach(id => {
+          if (!map.has(id)) {
+            const p = visibleActorsRef.current.find(x => x.Id === id);
+            if (p) { map.set(id, { Id: p.Id, Name: p.Name, ImageTags: p.ImageTags }); changed = true; }
+          }
+        });
+        return changed ? Array.from(map.values()) : prev;
+      });
+    };
+    const onUp = () => {
+      clearLongPress();
+      if (marquee && movedOnce) {
+        suppressActorClickRef.current = true;
+        setTimeout(() => { suppressActorClickRef.current = false; }, 80);
+      }
+      down = false; marquee = false;
+    };
+    const onDragStart = (e) => { if (marquee) e.preventDefault(); };
+    el.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    el.addEventListener('dragstart', onDragStart);
+    return () => {
+      clearLongPress();
+      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      el.removeEventListener('dragstart', onDragStart);
+    };
+  }, [activeSubTab]);
 
   const actorCacheKey = useCallback(
     (libraryId) => `jf_persons_agg_v2_${jellyfin.auth.serverUrl}_${libraryId}`,
@@ -3819,13 +3919,18 @@ export default function LibraryView({
 
         {/* SUB-VIEW 2: Persons（仅演员，按出演数量排序，大图卡片） */}
         {activeSubTab === 'persons' && (
-          <div className="grid gap-2 sm:gap-3" style={{ gridTemplateColumns: `repeat(${effectiveGridColumns}, minmax(0, 1fr))` }}>
+          <div ref={actorGridRef} className="grid gap-2 sm:gap-3 select-none" style={{ gridTemplateColumns: `repeat(${effectiveGridColumns}, minmax(0, 1fr))` }}>
             <div className="col-span-full flex items-center justify-between gap-2 text-[11px] text-gray-500 py-1">
               <span className="flex items-center gap-2">
                 {actorsLoading && (
                   <span className="w-3 h-3 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin inline-block" />
                 )}
-                {actorsLoading ? '正在聚合当前库演员...' : `${visibleActors.length} / ${aggregatedActors.length} 位演员 · 当前库全量`}
+                {actorsLoading ? '正在聚合当前库演员...' : (
+                  <>
+                    {visibleActors.length} / {aggregatedActors.length} 位演员 · 当前库全量
+                    <span className="ml-1 hidden sm:inline text-gray-600">· 拖动框选 / 长按多选</span>
+                  </>
+                )}
               </span>
               <button
                 onClick={handleRefreshActors}
@@ -3860,6 +3965,18 @@ export default function LibraryView({
                   aria-label="最多影片数"
                 />
               </span>
+              <button
+                onClick={toggleSelectAllVisible}
+                disabled={visibleActors.length === 0}
+                className={`ml-auto px-2 py-0.5 rounded-lg border transition disabled:opacity-40 ${
+                  allVisibleSelected
+                    ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                    : 'border-white/10 bg-black/40 text-gray-300 hover:text-cyan-300 hover:border-cyan-500/30'
+                }`}
+                title="全选/取消全选当前数量筛选下的演员"
+              >
+                {allVisibleSelected ? '取消全选' : `全选 ${visibleActors.length} 位`}
+              </button>
             </div>
             {/* 多选演员：点卡片左上角的圈加入/移出，再点“查看合集”按 PersonId 并集筛选 */}
             {selectedActors.length > 0 && (
@@ -3902,7 +4019,9 @@ export default function LibraryView({
               return (
                 <div
                   key={person.Id}
-                  onClick={() => {
+                  data-actor-id={person.Id}
+                  onClick={(e) => {
+                    if (suppressActorClickRef.current) { e.preventDefault(); e.stopPropagation(); return; }
                     if (onActorFilter) onActorFilter(person);
                     else onSearchChange(person.Name);
                     handleSubTabChange('items');
@@ -3922,11 +4041,11 @@ export default function LibraryView({
                   className={`group flex flex-col bg-slate-900/50 rounded-2xl overflow-hidden border hover:border-cyan-500/40 hover:-translate-y-1 hover:shadow-xl hover:shadow-cyan-500/10 transition cursor-pointer ${
                     isSelected ? 'border-cyan-500/60 ring-1 ring-cyan-500/30' : 'border-white/5'
                   }`}
-                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}；点左上角圆点可多选加入合集；中键在 Jellyfin 原生页打开演员详情`}
+                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}；拖动空白处可框选多张卡片，点左上角圆点可单个加入/移出；中键在 Jellyfin 原生页打开演员详情`}
                 >
                   <div className="relative aspect-square bg-black/60 overflow-hidden">
                     {imgUrl ? (
-                      <img src={imgUrl} alt={person.Name} className="w-full h-full object-cover group-hover:scale-105 transition" />
+                      <img src={imgUrl} alt={person.Name} draggable={false} className="w-full h-full object-cover group-hover:scale-105 transition" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-gray-600"><Users size={36} /></div>
                     )}

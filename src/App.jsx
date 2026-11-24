@@ -391,19 +391,46 @@ export default function App() {
       const targetView = (userViewsRef.current || []).find(v => v.Id === selectedViewId);
       const isTvLibrary = targetView?.CollectionType === 'tvshows';
       const includeItemTypes = isTvLibrary ? 'Series' : (selectedViewId === 'all' ? 'Movie,Series,Video' : 'Movie,Video,Episode');
-      const data = await jellyfin.queryMediaPage({
-        parentId: selectedViewId,
-        personIds: personIds.join(','),
-        statusFilter: 'all',
-        sortMethod,
-        includeItemTypes,
-        startIndex: 0,
-        limit: 0
-      });
+      let items = [];
+      if (personIds.length <= 60) {
+        const data = await jellyfin.queryMediaPage({
+          parentId: selectedViewId,
+          personIds: personIds.join(','),
+          statusFilter: 'all',
+          sortMethod,
+          includeItemTypes,
+          startIndex: 0,
+          limit: 0
+        });
+        items = data.Items || [];
+      } else {
+        // 全选时 225 个 PersonId 的 URL 约 8.3KB，实测被 Jellyfin 判 414 URI Too Long：
+        // 先拉当前库带 People 的轻量列表本地过滤，再按影片 Id 分批取完整卡片数据。
+        const withPeople = await jellyfin.getItemsWithPeople(selectedViewId);
+        if (requestId !== fetchRequestIdRef.current) return;
+        const idSet = new Set(personIds);
+        const matchedIds = (withPeople || [])
+          .filter(it => (it.People || []).some(p => idSet.has(p.Id)))
+          .map(it => it.Id)
+          .filter(Boolean);
+        for (let i = 0; i < matchedIds.length; i += 150) {
+          const data = await jellyfin.queryMediaPage({
+            parentId: selectedViewId,
+            ids: matchedIds.slice(i, i + 150).join(','),
+            statusFilter: 'all',
+            sortMethod,
+            includeItemTypes,
+            startIndex: 0,
+            limit: 0
+          });
+          if (requestId !== fetchRequestIdRef.current) return;
+          items = items.concat(data.Items || []);
+        }
+      }
       if (requestId !== fetchRequestIdRef.current) return;
-      const items = sortMediaItems(data.Items || [], sortMethod);
-      setMediaItems(items);
-      setTotalRecordCount(items.length);
+      const sorted = sortMediaItems(items, sortMethod);
+      setMediaItems(sorted);
+      setTotalRecordCount(sorted.length);
     } catch (err) {
       if (requestId === fetchRequestIdRef.current) {
         setErrorText(err.message || '获取演员作品失败');

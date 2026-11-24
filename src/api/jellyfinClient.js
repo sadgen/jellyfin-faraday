@@ -533,22 +533,63 @@ export class JellyfinClient {
 
   /**
    * 拉取媒体库条目（含 People 字段），供演职员页签做全量演员聚合。
+   * 分页拉全量：旧版写死 Limit=2000，在“全部媒体库”视图会截断。
    * 列表查询刻意不带 People（该服务器 577 部 5.2s → 2.2s），此接口仅
    * 在演职员页签激活时单独调用一次并缓存。
    */
-  async getItemsWithPeople(parentId = '', limit = 2000) {
+  async getItemsWithPeople(parentId = '', pageSize = 1000, maxItems = 20000) {
     if (!this.auth.isConfigured) return [];
+    const all = [];
+    let start = 0;
+    let total = Infinity;
+    try {
+      while (all.length < maxItems && start < total) {
+        const query = new URLSearchParams({
+          userId: this.auth.userId,
+          Recursive: 'true',
+          Fields: 'People',
+          // 只查有演职员的电影/剧集：根级 Recursive 会先返回音频等无 People
+          // 的条目，聚合结果会整体落空
+          IncludeItemTypes: 'Movie,Series',
+          EnableImages: 'false',
+          SortBy: 'SortName',
+          SortOrder: 'Ascending',
+          StartIndex: start.toString(),
+          Limit: pageSize.toString()
+        });
+        if (parentId && parentId !== 'all') {
+          query.set('parentId', parentId);
+        }
+        const res = await fetch(`${this.auth.serverUrl}/Users/${this.auth.userId}/Items?${query.toString()}`, {
+          headers: this.getAuthHeaders()
+        });
+        if (!res.ok) throw new Error(`Items with people failed: ${res.status}`);
+        const data = await res.json();
+        const batch = data.Items || [];
+        total = data.TotalRecordCount ?? (start + batch.length);
+        all.push(...batch);
+        if (!batch.length) break;
+        start += batch.length;
+      }
+      return all;
+    } catch (err) {
+      console.warn('Failed to fetch items with people:', err);
+      throw err;
+    }
+  }
+
+  /**
+   * 轻量查询当前库条目总数，用于演员聚合缓存的失效检查。
+   */
+  async getItemCount(parentId = '') {
+    if (!this.auth.isConfigured) return null;
     try {
       const query = new URLSearchParams({
         userId: this.auth.userId,
         Recursive: 'true',
-        Fields: 'People',
-        // 只查有演职员的电影/剧集：根级 Recursive 会先返回音频等无 People
-        // 的条目，聚合结果会整体落空
         IncludeItemTypes: 'Movie,Series',
-        SortBy: 'SortName',
-        SortOrder: 'Ascending',
-        Limit: limit.toString()
+        EnableImages: 'false',
+        Limit: '1'
       });
       if (parentId && parentId !== 'all') {
         query.set('parentId', parentId);
@@ -556,12 +597,11 @@ export class JellyfinClient {
       const res = await fetch(`${this.auth.serverUrl}/Users/${this.auth.userId}/Items?${query.toString()}`, {
         headers: this.getAuthHeaders()
       });
-      if (!res.ok) return [];
+      if (!res.ok) return null;
       const data = await res.json();
-      return data.Items || [];
-    } catch (err) {
-      console.warn('Failed to fetch items with people:', err);
-      return [];
+      return data.TotalRecordCount ?? null;
+    } catch {
+      return null;
     }
   }
 

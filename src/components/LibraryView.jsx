@@ -1613,7 +1613,6 @@ export default function LibraryView({
   
   // Secondary metadata state
   const [genresList, setGenresList] = useState([]);
-  const [personsList, setPersonsList] = useState([]);
   const [collectionsList, setCollectionsList] = useState([]);
   const [yearsList, setYearsList] = useState([]);
   const [resumeList, setResumeList] = useState([]);
@@ -1717,27 +1716,42 @@ export default function LibraryView({
     return () => { cancelled = true; };
   }, [activeSubTab, currentFolderId]);
 
-  // 演职员：优先展示"按出演数量聚合的演员"（aggregateActors，只统计演员，
-  // 排除 /Persons 混入的导演/编剧且后者无法按出演次数排序）。
-  // 数据源优先级：
-  //   1. 服务端全量聚合（getItemsWithPeople，按视图缓存）——保证名单完整
-  //   2. 本地缓存条目自带的 People（条目齐全时立即可用，免等待）
-  //   3. 服务器 /Persons（兜底，已加 PersonTypes=Actor 过滤）
+  // 演职员：固定按“当前库视图”全量聚合，忽略文件夹/搜索/收藏/状态筛选。
+  // 只信任服务端全量 People 聚合：不再用当前已过滤的 items 或 /Persons 兜底，
+  // 避免出现“当前文件夹 1 部冒充全库 1 部”和没有影片的孤儿 Person。
+  const ACTOR_CACHE_VERSION = 2;
+  const ACTOR_CACHE_TTL = 15 * 60 * 1000; // 15 分钟
   const [aggregatedActors, setAggregatedActors] = useState([]);
   const actorsCacheRef = useRef({});
+  const actorsLibraryRef = useRef(null);
   const [actorsLoading, setActorsLoading] = useState(false);
+  const [actorsError, setActorsError] = useState(false);
+  const [actorRefreshKey, setActorRefreshKey] = useState(0);
 
-  const localActorList = useMemo(() => {
-    if (!items || items.length === 0) return [];
-    const hasPeopleData = items.some(it => Array.isArray(it.People));
-    if (!hasPeopleData) return [];
-    return aggregateActors(items);
-  }, [items]);
+  const actorCacheKey = useCallback(
+    (libraryId) => `jf_persons_agg_v2_${jellyfin.auth.serverUrl}_${libraryId}`,
+    []
+  );
 
-  // 聚合在途时不出兜底名单（避免先闪现 /Persons 随机切片再跳变成正确名单）
-  const personsDisplayList = aggregatedActors.length > 0
-    ? aggregatedActors
-    : (actorsLoading ? [] : (localActorList.length > 0 ? localActorList : personsList));
+  const clearActorCaches = useCallback(() => {
+    actorsCacheRef.current = {};
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && (k.startsWith('jf_persons_agg_v2_') || k.startsWith('jf_persons_agg_'))) {
+          sessionStorage.removeItem(k);
+        }
+      }
+    } catch { /* sessionStorage 不可用时忽略 */ }
+  }, []);
+
+  const handleRefreshActors = useCallback(() => {
+    if (selectedViewId) {
+      delete actorsCacheRef.current[selectedViewId];
+      try { sessionStorage.removeItem(actorCacheKey(selectedViewId)); } catch { /* 忽略 */ }
+    }
+    setActorRefreshKey(v => v + 1);
+  }, [selectedViewId, actorCacheKey]);
 
   // Progressive Lazy Loading (80 initial + 60 on scroll)
   const [visibleCount, setVisibleCount] = useState(80);
@@ -1763,14 +1777,6 @@ export default function LibraryView({
       jellyfin.getGenres(selectedViewId).then(list => {
         if (reqId === subTabReqIdRef.current) setGenresList(list || []);
       });
-    } else if (activeSubTab === 'persons') {
-      jellyfin.getPersons(selectedViewId).then(list => {
-        if (reqId === subTabReqIdRef.current) setPersonsList(list || []);
-      });
-      // 已有该视图的全量聚合结果则直接复用
-      if (actorsCacheRef.current[selectedViewId]) {
-        setAggregatedActors(actorsCacheRef.current[selectedViewId]);
-      }
     } else if (activeSubTab === 'collections') {
       jellyfin.getCollections(selectedViewId).then(list => {
         if (reqId === subTabReqIdRef.current) setCollectionsList(list || []);
@@ -1801,41 +1807,75 @@ export default function LibraryView({
     }
   }, [activeSubTab, selectedViewId]);
 
-  // 演职员全量聚合：本地条目缺 People 字段时（列表查询刻意不带该字段），
-  // 单独拉一次带 People 的条目并按出演次数聚合，结果按视图缓存。
-  // 该请求在这台服务器上需要约 10s：空结果不缓存（下次进入重试），
-  // 成功结果写入 sessionStorage，同一会话内不重复支付这个耗时。
+  // 演职员全量聚合：固定按当前库视图拉取全量 People，忽略当前过滤条件。
+  // 缓存带 TTL + 条目总数校验；切库先清空旧名单，空结果/失败不再沿用旧数据。
   useEffect(() => {
     if (activeSubTab !== 'persons' || !selectedViewId) return;
-    if (actorsCacheRef.current[selectedViewId]) return;
-    const cacheKey = `jf_persons_agg_${jellyfin.auth.serverUrl}_${selectedViewId}`;
-    try {
-      const saved = sessionStorage.getItem(cacheKey);
-      if (saved) {
-        const arr = JSON.parse(saved);
-        if (Array.isArray(arr) && arr.length > 0) {
-          actorsCacheRef.current[selectedViewId] = arr;
-          setAggregatedActors(arr);
-          return;
-        }
-      }
-    } catch { /* sessionStorage 不可用时直接走网络 */ }
-    // 本地条目已全员携带 People（如历史页签这类小视图）时无需再拉
-    if (items.length > 0 && items.every(it => Array.isArray(it.People))) return;
+    const libraryId = selectedViewId;
+    const cacheKey = actorCacheKey(libraryId);
+    if (actorsLibraryRef.current !== libraryId) {
+      actorsLibraryRef.current = libraryId;
+      setAggregatedActors([]);
+      setActorsError(false);
+    }
     let cancelled = false;
+
+    let cached = actorsCacheRef.current[libraryId] || null;
+    if (!cached) {
+      try {
+        const raw = sessionStorage.getItem(cacheKey);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          if (obj && obj.version === ACTOR_CACHE_VERSION
+            && Array.isArray(obj.actors) && typeof obj.ts === 'number') {
+            cached = obj;
+          }
+        }
+      } catch { /* sessionStorage 不可用时直接走网络 */ }
+    }
+
+    if (cached && Date.now() - cached.ts < ACTOR_CACHE_TTL) {
+      actorsCacheRef.current[libraryId] = cached;
+      setAggregatedActors(cached.actors);
+      setActorsLoading(false);
+      setActorsError(false);
+      // 后台轻量校验总数：库有增删则失效重拉；同数量改名/改元数据由 TTL/手动刷新兜底
+      jellyfin.getItemCount(libraryId).then(total => {
+        if (cancelled || total == null) return;
+        if (total !== cached.total) {
+          delete actorsCacheRef.current[libraryId];
+          try { sessionStorage.removeItem(cacheKey); } catch { /* 忽略 */ }
+          setActorRefreshKey(v => v + 1);
+        }
+      }).catch(() => { /* 忽略 */ });
+      return () => { cancelled = true; };
+    }
+
     setActorsLoading(true);
-    jellyfin.getItemsWithPeople(selectedViewId).then(list => {
+    setActorsError(false);
+    setAggregatedActors([]);
+    jellyfin.getItemsWithPeople(libraryId).then(list => {
       if (cancelled) return;
       const actors = aggregateActors(list || []);
-      if (actors.length === 0) return;
-      actorsCacheRef.current[selectedViewId] = actors;
-      try { sessionStorage.setItem(cacheKey, JSON.stringify(actors)); } catch { /* 忽略配额错误 */ }
+      const payload = {
+        version: ACTOR_CACHE_VERSION,
+        ts: Date.now(),
+        total: (list || []).length,
+        actors,
+      };
+      actorsCacheRef.current[libraryId] = payload;
+      try { sessionStorage.setItem(cacheKey, JSON.stringify(payload)); } catch { /* 忽略配额错误 */ }
       setAggregatedActors(actors);
-    }).finally(() => {
-      if (!cancelled) setActorsLoading(false);
+      setActorsError(false);
+      setActorsLoading(false);
+    }).catch(() => {
+      if (cancelled) return;
+      setAggregatedActors([]);
+      setActorsError(true);
+      setActorsLoading(false);
     });
     return () => { cancelled = true; };
-  }, [activeSubTab, selectedViewId, items]);
+  }, [activeSubTab, selectedViewId, actorRefreshKey, actorCacheKey, ACTOR_CACHE_VERSION, ACTOR_CACHE_TTL]);
 
   // 状态/收藏/播放次数筛选：网格视图与文件夹视图共用（文件夹视图作为筛选器时叠加同一套规则）
   const applyCommonFilters = useCallback((list) => {
@@ -3252,7 +3292,11 @@ export default function LibraryView({
           {/* Refresh Library（手机端图标按钮，桌面带文字——此前 hidden md:flex
               把手机/安卓壳整个藏掉了） */}
           <button
-            onClick={onRefreshLibrary}
+            onClick={() => {
+              clearActorCaches();
+              setActorRefreshKey(v => v + 1);
+              onRefreshLibrary?.();
+            }}
             disabled={isRefreshing}
             className="flex px-2 md:px-2.5 py-1.5 rounded-xl bg-black/40 hover:bg-white/10 border border-white/5 text-gray-300 hover:text-cyan-300 transition disabled:opacity-50 items-center gap-1.5 text-xs font-medium flex-shrink-0"
             title="扫描媒体库 & 刷新元数据"
@@ -3584,13 +3628,32 @@ export default function LibraryView({
         {/* SUB-VIEW 2: Persons（仅演员，按出演数量排序，大图卡片） */}
         {activeSubTab === 'persons' && (
           <div className="grid gap-2 sm:gap-3" style={{ gridTemplateColumns: `repeat(${effectiveGridColumns}, minmax(0, 1fr))` }}>
-            {actorsLoading && (
-              <div className="col-span-full flex items-center gap-2 text-[11px] text-gray-500 py-1">
-                <span className="w-3 h-3 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin inline-block" />
-                正在聚合全库演员名单...
+            <div className="col-span-full flex items-center justify-between gap-2 text-[11px] text-gray-500 py-1">
+              <span className="flex items-center gap-2">
+                {actorsLoading && (
+                  <span className="w-3 h-3 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin inline-block" />
+                )}
+                {actorsLoading ? '正在聚合当前库演员...' : `${aggregatedActors.length} 位演员 · 当前库全量`}
+              </span>
+              <button
+                onClick={handleRefreshActors}
+                disabled={actorsLoading}
+                className="px-2 py-1 rounded-lg border border-white/10 bg-black/40 text-gray-300 hover:text-cyan-300 hover:border-cyan-500/40 disabled:opacity-40 transition"
+                title="重新聚合当前库演员"
+              >
+                刷新
+              </button>
+            </div>
+            {actorsError && !actorsLoading && (
+              <div className="col-span-full flex items-center gap-2 text-[11px] text-amber-400/80 py-1">
+                演员聚合失败，
+                <button onClick={handleRefreshActors} className="underline hover:text-amber-300">重试</button>
               </div>
             )}
-            {personsDisplayList.map(person => {
+            {!actorsLoading && !actorsError && aggregatedActors.length === 0 && (
+              <div className="col-span-full text-[11px] text-gray-500 py-1">当前库没有可显示的演员数据</div>
+            )}
+            {aggregatedActors.map(person => {
               const imgUrl = jellyfin.getImageUrl(person.Id, person.ImageTags?.Primary, 'Primary', 400, 85);
               return (
                 <div

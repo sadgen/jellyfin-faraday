@@ -1730,6 +1730,50 @@ export default function LibraryView({
   const [actorsLoading, setActorsLoading] = useState(false);
   const [actorsError, setActorsError] = useState(false);
   const [actorRefreshKey, setActorRefreshKey] = useState(0);
+  // 演员页：按出演部数筛选 + 多选演员合集
+  const [actorMinCount, setActorMinCount] = useState('');
+  const [actorMaxCount, setActorMaxCount] = useState('');
+  const [selectedActors, setSelectedActors] = useState([]);
+
+  const visibleActors = useMemo(() => {
+    const min = Number.parseInt(actorMinCount, 10);
+    const max = Number.parseInt(actorMaxCount, 10);
+    return aggregatedActors.filter(p => {
+      const c = p.count || 0;
+      if (Number.isFinite(min) && c < min) return false;
+      if (Number.isFinite(max) && c > max) return false;
+      return true;
+    });
+  }, [aggregatedActors, actorMinCount, actorMaxCount]);
+
+  const setCountPreset = useCallback((min, max) => {
+    setActorMinCount(min == null ? '' : String(min));
+    setActorMaxCount(max == null ? '' : String(max));
+  }, []);
+
+  const countPresetClass = (min, max) =>
+    `px-2 py-0.5 rounded-lg border transition ${
+      actorMinCount === (min == null ? '' : String(min)) && actorMaxCount === (max == null ? '' : String(max))
+        ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+        : 'border-white/10 bg-black/40 text-gray-400 hover:text-cyan-300 hover:border-cyan-500/30'
+    }`;
+
+  const toggleActorSelection = useCallback((person) => {
+    if (!person?.Id) return;
+    setSelectedActors(prev => prev.some(a => a.Id === person.Id)
+      ? prev.filter(a => a.Id !== person.Id)
+      : [...prev, { Id: person.Id, Name: person.Name, ImageTags: person.ImageTags }]);
+  }, []);
+
+  const applyActorCollection = useCallback(() => {
+    if (!selectedActors.length) return;
+    if (onActorFilter) onActorFilter(selectedActors);
+    else onSearchChange(selectedActors.map(a => a.Name).join(' '));
+    handleSubTabChange('items');
+  }, [selectedActors, onActorFilter, onSearchChange, handleSubTabChange]);
+
+  // 换库后已选演员作废，避免把别的库的 PersonId 带进合集
+  useEffect(() => { setSelectedActors([]); }, [selectedViewId]);
 
   const actorCacheKey = useCallback(
     (libraryId) => `jf_persons_agg_v2_${jellyfin.auth.serverUrl}_${libraryId}`,
@@ -3016,7 +3060,13 @@ export default function LibraryView({
               <div className="flex items-center gap-1.5 min-h-[28px] px-2 py-1 rounded-xl bg-cyan-500/10 border border-cyan-500/40 text-cyan-200">
                 <Users size={12} className="flex-shrink-0 text-cyan-300" />
                 <span className="text-[9px] uppercase tracking-wide text-cyan-400/80 flex-shrink-0">演员</span>
-                <span className="truncate text-xs font-semibold">{actorFilter.Name}</span>
+                <span className="truncate text-xs font-semibold">
+                  {Array.isArray(actorFilter)
+                    ? (actorFilter.length === 1
+                        ? actorFilter[0]?.Name
+                        : `已选 ${actorFilter.length} 位：${actorFilter.slice(0, 2).map(a => a.Name).join('、')}${actorFilter.length > 2 ? '…' : ''}`)
+                    : actorFilter.Name}
+                </span>
                 <button
                   onClick={() => onClearActorFilter?.()}
                   className="ml-auto p-0.5 rounded text-cyan-300/80 hover:text-white hover:bg-white/10 transition flex-shrink-0"
@@ -3775,7 +3825,7 @@ export default function LibraryView({
                 {actorsLoading && (
                   <span className="w-3 h-3 border-2 border-cyan-500/30 border-t-cyan-400 rounded-full animate-spin inline-block" />
                 )}
-                {actorsLoading ? '正在聚合当前库演员...' : `${aggregatedActors.length} 位演员 · 当前库全量`}
+                {actorsLoading ? '正在聚合当前库演员...' : `${visibleActors.length} / ${aggregatedActors.length} 位演员 · 当前库全量`}
               </span>
               <button
                 onClick={handleRefreshActors}
@@ -3786,6 +3836,51 @@ export default function LibraryView({
                 刷新
               </button>
             </div>
+            {/* 按出演部数筛选演员（只影响名单显示，不影响已选合集） */}
+            <div className="col-span-full flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400 pb-1">
+              <span className="flex-shrink-0 text-gray-500">影片数</span>
+              <button onClick={() => setCountPreset(null, null)} className={countPresetClass(null, null)}>全部</button>
+              <button onClick={() => setCountPreset(10, null)} className={countPresetClass(10, null)}>≥10</button>
+              <button onClick={() => setCountPreset(5, null)} className={countPresetClass(5, null)}>≥5</button>
+              <button onClick={() => setCountPreset(2, null)} className={countPresetClass(2, null)}>≥2</button>
+              <button onClick={() => setCountPreset(1, 1)} className={countPresetClass(1, 1)}>仅 1 部</button>
+              <span className="flex items-center gap-1 ml-1 flex-shrink-0">
+                最少
+                <input
+                  type="number" min="0" value={actorMinCount}
+                  onChange={e => setActorMinCount(e.target.value)}
+                  className="w-14 px-1 py-0.5 rounded-lg bg-black/50 border border-white/10 text-center text-white focus:outline-none focus:border-cyan-400"
+                  aria-label="最少影片数"
+                />
+                — 最多
+                <input
+                  type="number" min="0" value={actorMaxCount}
+                  onChange={e => setActorMaxCount(e.target.value)}
+                  className="w-14 px-1 py-0.5 rounded-lg bg-black/50 border border-white/10 text-center text-white focus:outline-none focus:border-cyan-400"
+                  aria-label="最多影片数"
+                />
+              </span>
+            </div>
+            {/* 多选演员：点卡片左上角的圈加入/移出，再点“查看合集”按 PersonId 并集筛选 */}
+            {selectedActors.length > 0 && (
+              <div className="col-span-full flex flex-wrap items-center gap-1.5 rounded-xl border border-cyan-500/30 bg-cyan-500/5 px-2 py-1.5 text-[11px]">
+                <Check size={12} className="text-cyan-300 flex-shrink-0" />
+                <span className="text-cyan-200 flex-shrink-0">已选 {selectedActors.length} 位</span>
+                <span className="text-gray-400 truncate">{selectedActors.map(a => a.Name).join('、')}</span>
+                <button
+                  onClick={() => setSelectedActors([])}
+                  className="ml-auto px-2 py-0.5 rounded-lg border border-white/10 text-gray-300 hover:text-white hover:border-white/30 transition flex-shrink-0"
+                >
+                  清空
+                </button>
+                <button
+                  onClick={applyActorCollection}
+                  className="px-2 py-0.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 transition flex-shrink-0"
+                >
+                  查看合集
+                </button>
+              </div>
+            )}
             {actorsError && !actorsLoading && (
               <div className="col-span-full flex items-center gap-2 text-[11px] text-amber-400/80 py-1">
                 演员聚合失败，
@@ -3795,8 +3890,15 @@ export default function LibraryView({
             {!actorsLoading && !actorsError && aggregatedActors.length === 0 && (
               <div className="col-span-full text-[11px] text-gray-500 py-1">当前库没有可显示的演员数据</div>
             )}
-            {aggregatedActors.map(person => {
+            {!actorsLoading && !actorsError && aggregatedActors.length > 0 && visibleActors.length === 0 && (
+              <div className="col-span-full text-[11px] text-gray-500 py-1">
+                没有符合影片数条件的演员，
+                <button onClick={() => setCountPreset(null, null)} className="text-cyan-400 hover:underline">清除数量筛选</button>
+              </div>
+            )}
+            {visibleActors.map(person => {
               const imgUrl = jellyfin.getImageUrl(person.Id, person.ImageTags?.Primary, 'Primary', 400, 85);
+              const isSelected = selectedActors.some(a => a.Id === person.Id);
               return (
                 <div
                   key={person.Id}
@@ -3817,8 +3919,10 @@ export default function LibraryView({
                       : `${serverUrl}/web/#/details?id=${encodeURIComponent(person.Id)}`;
                     window.open(url, '_blank', 'noopener,noreferrer');
                   }}
-                  className="group flex flex-col bg-slate-900/50 rounded-2xl overflow-hidden border border-white/5 hover:border-cyan-500/40 hover:-translate-y-1 hover:shadow-xl hover:shadow-cyan-500/10 transition cursor-pointer"
-                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}；中键在 Jellyfin 原生页打开演员详情`}
+                  className={`group flex flex-col bg-slate-900/50 rounded-2xl overflow-hidden border hover:border-cyan-500/40 hover:-translate-y-1 hover:shadow-xl hover:shadow-cyan-500/10 transition cursor-pointer ${
+                    isSelected ? 'border-cyan-500/60 ring-1 ring-cyan-500/30' : 'border-white/5'
+                  }`}
+                  title={`查看 ${person.Name} 的作品${person.count ? `（出演 ${person.count} 部）` : ''}；点左上角圆点可多选加入合集；中键在 Jellyfin 原生页打开演员详情`}
                 >
                   <div className="relative aspect-square bg-black/60 overflow-hidden">
                     {imgUrl ? (
@@ -3826,6 +3930,19 @@ export default function LibraryView({
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-gray-600"><Users size={36} /></div>
                     )}
+                    <button
+                      type="button"
+                      onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleActorSelection(person); }}
+                      onAuxClick={(e) => e.stopPropagation()}
+                      title={isSelected ? '从合集移除' : '加入合集（可多选）'}
+                      className={`absolute top-1.5 left-1.5 z-10 w-6 h-6 rounded-full border flex items-center justify-center transition shadow-lg ${
+                        isSelected
+                          ? 'bg-cyan-500 border-cyan-300 text-white'
+                          : 'bg-black/70 border-white/30 text-transparent hover:border-cyan-400 hover:text-cyan-300'
+                      }`}
+                    >
+                      <Check size={14} strokeWidth={3} />
+                    </button>
                     {person.count > 0 && (
                       <div className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/80 backdrop-blur-md border border-cyan-500/40 text-[10px] font-mono font-bold text-cyan-300 shadow-lg">
                         {person.count} 部

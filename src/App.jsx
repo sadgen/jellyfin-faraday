@@ -378,9 +378,12 @@ export default function App() {
     }
   }, []);
 
-  // 固定演员筛选：按 PersonId 拉作品，与文本搜索互斥
+  // 固定演员筛选：按 PersonId 拉作品，与文本搜索互斥；传入数组时取多人并集
   const fetchActorMedia = useCallback(async (actor) => {
-    if (!jellyfin.auth.isConfigured || !selectedViewId || !actor?.Id) return;
+    const personIds = Array.isArray(actor)
+      ? actor.map(a => a?.Id).filter(Boolean)
+      : (actor?.Ids?.length ? actor.Ids : [actor?.Id].filter(Boolean));
+    if (!jellyfin.auth.isConfigured || !selectedViewId || personIds.length === 0) return;
     const requestId = ++fetchRequestIdRef.current;
     setIsLoading(true);
     setErrorText('');
@@ -390,7 +393,7 @@ export default function App() {
       const includeItemTypes = isTvLibrary ? 'Series' : (selectedViewId === 'all' ? 'Movie,Series,Video' : 'Movie,Video,Episode');
       const data = await jellyfin.queryMediaPage({
         parentId: selectedViewId,
-        personIds: actor.Id,
+        personIds: personIds.join(','),
         statusFilter: 'all',
         sortMethod,
         includeItemTypes,
@@ -411,7 +414,7 @@ export default function App() {
   }, [selectedViewId, sortMethod]);
 
   const handleActorFilter = useCallback((actor) => {
-    if (!actor?.Id) return;
+    if (Array.isArray(actor) ? actor.length === 0 : !actor?.Id) return;
     actorFilterRef.current = actor;
     setActorFilter(actor);
     setSearchKeyword('');

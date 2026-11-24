@@ -279,26 +279,74 @@ export default function App() {
     const includeItemTypes = isTvLibrary ? 'Series' : (viewId === 'all' ? 'Movie,Series,Video' : 'Movie,Video,Episode');
 
     try {
+      const trimmedSearch = (search || '').trim();
+      // 全局搜索同时匹配“标题/简介”和“演员名”：Jellyfin 的 SearchTerm 不索引 People，
+      // 所以额外查 Persons，再用 PersonIds 拉这些演员的作品后与标题结果合并去重。
+      const personLimit = trimmedSearch.length < 2 ? 5 : 20;
+      const personSearchPromise = trimmedSearch
+        ? jellyfin.searchPersons(trimmedSearch, viewId, personLimit).catch(() => [])
+        : Promise.resolve([]);
+
       // 一次拉取全量：媒体库条目量级为数百，分页两波（150 + 全量）会让慢服务端的
       // 切库耗时翻倍；单次全量配合前端懒渲染（visibleCount）已足够流畅
-      const data = await jellyfin.queryMediaPage({
-        parentId: viewId,
-        searchTerm: search,
-        statusFilter: status,
-        sortMethod: sort,
-        genre,
-        year,
-        nameStartsWithOrGreater: letter,
-        includeItemTypes,
-        startIndex: 0,
-        limit: 0
-      });
+      const [data, matchedPersons] = await Promise.all([
+        jellyfin.queryMediaPage({
+          parentId: viewId,
+          searchTerm: search,
+          statusFilter: status,
+          sortMethod: sort,
+          genre,
+          year,
+          nameStartsWithOrGreater: letter,
+          includeItemTypes,
+          startIndex: 0,
+          limit: 0
+        }),
+        personSearchPromise
+      ]);
 
       if (isStale()) return; // 已有更新的请求发出，丢弃本次响应
 
-      const items = sortMediaItems(data.Items || [], sort);
+      let merged = data.Items || [];
+      if (matchedPersons.length > 0) {
+        const term = trimmedSearch.toLowerCase();
+        const personIds = matchedPersons
+          .filter(p => p?.Id && p?.Name
+            && (p.Name.toLowerCase().includes(term) || term.includes(p.Name.toLowerCase())))
+          .slice(0, trimmedSearch.length < 2 ? 5 : 10)
+          .map(p => p.Id);
+        if (personIds.length > 0) {
+          try {
+            const personData = await jellyfin.queryMediaPage({
+              parentId: viewId,
+              personIds: personIds.join(','),
+              statusFilter: status,
+              sortMethod: sort,
+              genre,
+              year,
+              nameStartsWithOrGreater: letter,
+              includeItemTypes,
+              startIndex: 0,
+              limit: 0
+            });
+            if (isStale()) return;
+            const seen = new Set(merged.map(it => it.Id));
+            for (const it of personData.Items || []) {
+              if (it?.Id && !seen.has(it.Id)) {
+                seen.add(it.Id);
+                merged.push(it);
+              }
+            }
+          } catch (personErr) {
+            // 演员匹配失败不影响标题搜索结果
+            console.warn('Person-based search failed:', personErr);
+          }
+        }
+      }
+
+      const items = sortMediaItems(merged, sort);
       setMediaItems(items);
-      setTotalRecordCount(data.TotalRecordCount || items.length);
+      setTotalRecordCount(items.length);
 
       // 仅全量未筛选结果才写入全库缓存；筛选/搜索子集只更新内存状态
       if (items.length > 0 && isUnfilteredQuery) {

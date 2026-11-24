@@ -330,6 +330,7 @@ export class JellyfinClient {
     year = '',
     nameStartsWithOrGreater = '',
     ids = '',
+    personIds = '',
     includeItemTypes = '',
     startIndex = 0,
     limit = 0
@@ -356,6 +357,10 @@ export class JellyfinClient {
 
     if (ids) {
       query.set('Ids', ids);
+    }
+
+    if (personIds) {
+      query.set('PersonIds', personIds);
     }
 
     if (searchTerm && searchTerm.trim()) {
@@ -527,6 +532,34 @@ export class JellyfinClient {
       return data.Items || [];
     } catch (err) {
       console.warn('Failed to fetch persons:', err);
+      return [];
+    }
+  }
+
+  /**
+   * 按文本搜索演员（People），用于全局搜索同时匹配标题和演员名。
+   */
+  async searchPersons(term, parentId = '', limit = 20) {
+    if (!this.auth.isConfigured || !term || !term.trim()) return [];
+    try {
+      const query = new URLSearchParams({
+        userId: this.auth.userId,
+        Recursive: 'true',
+        PersonTypes: 'Actor',
+        searchTerm: term.trim(),
+        Limit: limit.toString()
+      });
+      if (parentId && parentId !== 'all') {
+        query.set('parentId', parentId);
+      }
+      const res = await fetch(`${this.auth.serverUrl}/Persons?${query.toString()}`, {
+        headers: this.getAuthHeaders()
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return data.Items || [];
+    } catch (err) {
+      console.warn('Failed to search persons:', err);
       return [];
     }
   }

@@ -310,12 +310,22 @@ export default function App() {
       let merged = data.Items || [];
       if (matchedPersons.length > 0) {
         const term = trimmedSearch.toLowerCase();
-        const personIds = matchedPersons
-          .filter(p => p?.Id && p?.Name
-            && (p.Name.toLowerCase().includes(term) || term.includes(p.Name.toLowerCase())))
-          .slice(0, trimmedSearch.length < 2 ? 5 : 10)
-          .map(p => p.Id);
+        // 精确命中演员名（如 AIKA）时只返回该演员的 PersonId 作品；
+        // 不再把 Jellyfin SearchTerm 的模糊标题命中混进来。
+        const exactPersons = matchedPersons
+          .filter(p => p?.Id && p?.Name && p.Name.toLowerCase() === term)
+          .slice(0, 10);
+        const personMatches = exactPersons.length > 0
+          ? exactPersons
+          : matchedPersons
+            .filter(p => p?.Id && p?.Name
+              && (p.Name.toLowerCase().includes(term) || term.includes(p.Name.toLowerCase())))
+            .slice(0, trimmedSearch.length < 2 ? 5 : 10);
+        const personIds = personMatches.map(p => p.Id);
         if (personIds.length > 0) {
+          if (exactPersons.length > 0) {
+            merged = []; // 精确演员名：标题匹配全部丢弃
+          }
           try {
             const personData = await jellyfin.queryMediaPage({
               parentId: viewId,
@@ -338,7 +348,7 @@ export default function App() {
               }
             }
           } catch (personErr) {
-            // 演员匹配失败不影响标题搜索结果
+            // 演员匹配失败不影响标题搜索结果（精确演员模式下则为空，不混入标题噪声）
             console.warn('Person-based search failed:', personErr);
           }
         }

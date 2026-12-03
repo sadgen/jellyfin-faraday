@@ -768,10 +768,11 @@ export default function FloatingVideoWindow({
         captureSeekFrameRef.current?.();
         trackRemountPendingRef.current = true;
       },
-      onStreamRoute: ({ mode }) => {
+      onStreamRoute: ({ mode, videoCodec }) => {
         // 原画档自动分流告知：用户点名「原画」时可能实际走了串流，toast 说清
         if (mode === 'auto-remux') {
-          setSmoothToast('🔀 外网 HEVC 10-bit：已自动走原画串流（零转码，可切「串流」档固定）');
+          const codecLabel = videoCodec === 'av1' ? 'AV1' : 'HEVC 10-bit';
+          setSmoothToast(`🔀 外网 ${codecLabel}：已自动走原画串流（零转码，可切「串流」档固定）`);
           setTimeout(() => setSmoothToast(''), 4200);
         }
       },

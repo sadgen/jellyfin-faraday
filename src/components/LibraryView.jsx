@@ -409,17 +409,17 @@ const MediaCard = memo(function MediaCard({
       return;
     }
 
-    // 首次进入卡片：停留 300ms 才激活预览。误碰一扫而过不再下载 1.7MB 雪碧图。
+    // 首次进入卡片：指针【停稳】300ms 才激活预览（每次移动都重置计时器）。
+    // 误碰一扫而过、横扫整排海报都不会下载 1.7MB 雪碧图；只有停下来看才加载。
     if (!hoverPreviewActiveRef.current) {
-      if (!hoverDwellTimerRef.current) {
-        hoverDwellTimerRef.current = setTimeout(() => {
-          hoverDwellTimerRef.current = null;
-          hoverPreviewActiveRef.current = true;
-          lastTrickplaySetRef.current = performance.now();
-          setTrickplayTime(pendingTrickplayTimeRef.current);
-          setIsNearTop(rect.top < 300);
-        }, 300);
-      }
+      if (hoverDwellTimerRef.current) clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = setTimeout(() => {
+        hoverDwellTimerRef.current = null;
+        hoverPreviewActiveRef.current = true;
+        lastTrickplaySetRef.current = performance.now();
+        setTrickplayTime(pendingTrickplayTimeRef.current);
+        setIsNearTop(rect.top < 300);
+      }, 300);
       return;
     }
 

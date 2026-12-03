@@ -1,10 +1,10 @@
 /**
- * 原画直推的路由判定（2026-11-08 外网卡顿诊断落地；2026-12-03 增加 AV1）：
- * 外网（含跨网段站点）+ HEVC 10-bit / AV1 自动改走原样串流（Remux HLS）。
+ * 原画直推的路由判定（2026-11-08 外网卡顿诊断落地）：
+ * 外网（含跨网段站点）+ HEVC 10-bit 自动改走原样串流（Remux HLS）。
  *
- * AV1 的动机不同：不是卡顿而是起播慢——批量转码成品的 moov 实测 6~12MB
- * （逐样本 stsz/stco 表），浏览器直连必须整段下完索引才出首帧，10Mbps 上传
- * 下就是 6~12 秒；fMP4 分片（SegmentContainer=mp4）把索引摊进分片后实测约 3 秒。
+ * AV1 曾短暂加入自动串流（成品 moov 6~12MB 导致直连起播 6~12s），但 HLS/MSE
+ * 的 seek 与播放平滑度不如原生播放；2026-12-04 起改为把 AV1 成品无损重封装成
+ * fMP4(+global_sidx)，直连起播实测 ~1s，自动串流撤销；显式「串流」档仍可强制 AV1 remux。
  *
  * 背景：浏览器 <video> 渐进式直推的前向缓冲极小（几秒），外网 RTT 下每次
  * Range 续拉都要经历 TCP 慢启动；HEVC 10-bit（P010）渲染管线对缓冲欠载的
@@ -63,7 +63,7 @@ export function isHevc10VideoStream(videoStream) {
  * 判定视频流是否为 AV1（批量转码成品）。
  * 2026-12-03 起播慢诊断：AV1 成品的 moov（含 stsz/stco 逐样本表）实测 6~12MB，
  * 浏览器直连必须先下完整个索引才出首帧——10Mbps 外网正好 6~12 秒。
- * 外网改走 fMP4 原样串流（索引被摊到每个分片，起播不再受 moov 大小支配）。
+ * 2026-12-04 起成品改为 fMP4(+global_sidx) 直连（~1s），本函数只用于显式「串流」档判定。
  * @param {object} videoStream - PlaybackInfo MediaStreams 中 Type==='Video' 的流
  * @returns {boolean}
  */

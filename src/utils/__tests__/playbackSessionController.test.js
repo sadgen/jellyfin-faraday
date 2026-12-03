@@ -225,10 +225,9 @@ describe('PlaybackSessionController', () => {
     expect(controller.isTranscoding()).toBe(true);
   });
 
-  it('routes external AV1 direct playback through fMP4 remux HLS (DirectStream)', async () => {
+  it('keeps external AV1 on direct play (fMP4 sidx handles fast start)', async () => {
     isRemoteNetwork.mockResolvedValue(true);
     isAv1VideoStream.mockReturnValue(true);
-    canMsePlayVideoStream.mockReturnValue(true);
     mockJellyfin.getItemPlaybackInfo.mockResolvedValueOnce({
       MediaSources: [{
         MediaStreams: [{ Type: 'Video', Codec: 'av1', Profile: 'Main', Level: 8, BitDepth: 10 }]
@@ -237,12 +236,10 @@ describe('PlaybackSessionController', () => {
 
     await controller.loadStream({ itemId: 'item_av1', streamQuality: 'direct' });
 
-    expect(controller.playMethod).toBe('DirectStream');
-    expect(mockJellyfin.getRemuxHlsUrl).toHaveBeenCalledWith('item_av1', expect.objectContaining({
-      playSessionId: expect.any(String),
-      videoCodec: 'av1'
-    }));
-    expect(controller.isTranscoding()).toBe(true);
+    // 成品已重封装为 fMP4(+global_sidx)，直连 ~1s 起播；不再自动 remux
+    expect(controller.playMethod).toBe('DirectPlay');
+    expect(mockJellyfin.getRemuxHlsUrl).not.toHaveBeenCalled();
+    expect(mockVideo.src).toBe('https://jf.example/stream/item_av1');
   });
 
   it('keeps AV1 direct play on LAN (remux only for external)', async () => {
@@ -256,15 +253,22 @@ describe('PlaybackSessionController', () => {
     expect(mockVideo.src).toBe('https://jf.example/stream/item_av1');
   });
 
-  it('falls back to direct play for external AV1 when MSE cannot feed AV1', async () => {
-    isRemoteNetwork.mockResolvedValue(true);
+  it('explicit remux tier still supports AV1 (fMP4 segments via URL builder)', async () => {
+    isRemoteNetwork.mockResolvedValue(false);
     isAv1VideoStream.mockReturnValue(true);
-    canMsePlayVideoStream.mockReturnValue(false);
+    canMsePlayVideoStream.mockReturnValue(true);
+    mockJellyfin.getItemPlaybackInfo.mockResolvedValueOnce({
+      MediaSources: [{
+        MediaStreams: [{ Type: 'Video', Codec: 'av1', Profile: 'Main', Level: 8, BitDepth: 10 }]
+      }]
+    });
 
-    await controller.loadStream({ itemId: 'item_av1', streamQuality: 'direct' });
+    await controller.loadStream({ itemId: 'item_av1', streamQuality: 'remux' });
 
-    expect(controller.playMethod).toBe('DirectPlay');
-    expect(mockJellyfin.getRemuxHlsUrl).not.toHaveBeenCalled();
+    expect(controller.playMethod).toBe('DirectStream');
+    expect(mockJellyfin.getRemuxHlsUrl).toHaveBeenCalledWith('item_av1', expect.objectContaining({
+      videoCodec: 'av1'
+    }));
   });
 
   it('forces remux for explicit remux tier even on LAN (user-selected mode)', async () => {
@@ -741,20 +745,15 @@ describe('PlaybackSessionController multi-version (MediaSourceId)', () => {
     );
   });
 
-  it('remux auto-routing inspects the SELECTED version (AV1 与 HEVC 10-bit 各自命中)', async () => {
+  it('remux auto-routing inspects the SELECTED version (AV1 stays direct, HEVC 10-bit remuxes)', async () => {
     isRemoteNetwork.mockResolvedValue(true);
-    // 与 streamRouting 真实语义一致：AV1 全命中；HEVC 仅 10-bit 命中
+    // 与 streamRouting 真实语义一致：HEVC 仅 10-bit 命中；AV1 已改为 fMP4 直连
     isHevc10VideoStream.mockImplementation((video) => video?.Codec === 'hevc' && video?.BitDepth === 10);
-    isAv1VideoStream.mockImplementation((video) => video?.Codec === 'av1');
 
-    // 主版本 AV1 10-bit：外网走 fMP4 原样串流
+    // 主版本 AV1 10-bit：外网直连（fMP4 成品起播 ~1s），不 remux
     await controller.loadStream({ itemId: 'item_primary', mediaSourceId: 'item_primary', streamQuality: 'direct' });
-    expect(controller.playMethod).toBe('DirectStream');
-    expect(mockJellyfin.getRemuxHlsUrl).toHaveBeenLastCalledWith(
-      'item_primary',
-      expect.objectContaining({ videoCodec: 'av1', mediaSourceId: 'item_primary' })
-    );
-    expect(isAv1VideoStream).toHaveBeenCalledWith(expect.objectContaining({ Codec: 'av1' }));
+    expect(controller.playMethod).toBe('DirectPlay');
+    expect(mockJellyfin.getRemuxHlsUrl).not.toHaveBeenCalled();
 
     // 第二版本 HEVC 10-bit：同一条目换源须重新探测并命中该版本的流
     await controller.loadStream({ itemId: 'item_primary', mediaSourceId: 'source_hevc10', streamQuality: 'direct' });

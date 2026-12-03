@@ -222,3 +222,33 @@ describe('JellyfinClient authentication and URL generation', () => {
     expect(capturedBody.PositionTicks).toBe(1500000000);
   });
 });
+
+describe('JellyfinClient remux HLS URL (AV1 fMP4)', () => {
+  let client;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    client = new JellyfinClient();
+    client.auth = {
+      serverUrl: 'https://jellyfin.example.com',
+      token: 'secret_token_123',
+      userId: 'user_1',
+      isConfigured: true
+    };
+  });
+
+  it('uses MP4 (fMP4) segments for AV1 because MPEG-TS cannot carry AV1', () => {
+    const url = client.getRemuxHlsUrl('item_av1', { videoCodec: 'av1', playSessionId: 'sess_1' });
+    const u = new URL(url);
+    expect(u.searchParams.get('VideoCodecCopy')).toBe('av1');
+    expect(u.searchParams.get('SegmentContainer')).toBe('mp4');
+  });
+
+  it('keeps TS segments for HEVC remux', () => {
+    const url = client.getRemuxHlsUrl('item_hevc', { videoCodec: 'hevc', playSessionId: 'sess_2' });
+    const u = new URL(url);
+    expect(u.searchParams.get('VideoCodecCopy')).toBe('hevc');
+    expect(u.searchParams.get('SegmentContainer')).toBe('ts');
+  });
+});

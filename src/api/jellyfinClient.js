@@ -915,10 +915,13 @@ export class JellyfinClient {
    * 起播定位由 hls.js startPosition 负责，服务端按分片序号自适应 FFmpeg -ss。
    * @param {string} itemId
    * @param {object} opts - { playSessionId, mediaSourceId, videoCodec }（videoCodec 按源流
-   *   传 'hevc'/'h264'，Jellyfin 的 VideoCodecCopy 匹配源 codec 才走 copy，不匹配会退化转码）
+   *   传 'hevc'/'h264'/'av1'，Jellyfin 的 VideoCodecCopy 匹配源 codec 才走 copy，不匹配会退化转码）
    */
   getRemuxHlsUrl(itemId, { playSessionId = null, mediaSourceId = null, videoCodec = 'hevc' } = {}) {
     if (!this.auth.serverUrl || !itemId) return '';
+    // AV1 不能进 MPEG-TS（ffmpeg 会写成 bin_data，MSE 无法解码），必须 fMP4 分片；
+    // Jellyfin 的 SegmentContainer=mp4 才会生成 EXT-X-MAP 与 -hls_segment_type fmp4。
+    const segmentContainer = String(videoCodec).toLowerCase() === 'av1' ? 'mp4' : 'ts';
     const query = new URLSearchParams({
       MediaSourceId: mediaSourceId || itemId,
       ApiKey: this.auth.token,
@@ -929,7 +932,7 @@ export class JellyfinClient {
       AudioCodecCopy: 'aac',
       TranscodingMaxAudioChannels: '2',
       RequireAvc: 'false',
-      SegmentContainer: 'ts',
+      SegmentContainer: segmentContainer,
       MinSegments: '1'
     });
     return `${this.auth.serverUrl}/Videos/${itemId}/master.m3u8?${query.toString()}`;

@@ -1,6 +1,10 @@
 /**
- * 原画直推的路由判定（2026-11-08 外网卡顿诊断落地）：
- * 外网（含跨网段站点）+ HEVC 10-bit 自动改走原样串流（Remux HLS）。
+ * 原画直推的路由判定（2026-11-08 外网卡顿诊断落地；2026-12-03 增加 AV1）：
+ * 外网（含跨网段站点）+ HEVC 10-bit / AV1 自动改走原样串流（Remux HLS）。
+ *
+ * AV1 的动机不同：不是卡顿而是起播慢——批量转码成品的 moov 实测 6~12MB
+ * （逐样本 stsz/stco 表），浏览器直连必须整段下完索引才出首帧，10Mbps 上传
+ * 下就是 6~12 秒；fMP4 分片（SegmentContainer=mp4）把索引摊进分片后实测约 3 秒。
  *
  * 背景：浏览器 <video> 渐进式直推的前向缓冲极小（几秒），外网 RTT 下每次
  * Range 续拉都要经历 TCP 慢启动；HEVC 10-bit（P010）渲染管线对缓冲欠载的
@@ -52,7 +56,36 @@ export async function isRemoteNetwork(serverUrl) {
 export function isHevc10VideoStream(videoStream) {
   if (!videoStream) return false;
   if (String(videoStream?.Codec || '').toLowerCase() !== 'hevc') return false;
-  return videoStream.BitDepth === 10 || String(videoStream.Profile || '').includes('10');
+  return videoStream.BitDepth === 10 || String(videoStream?.Profile || '').includes('10');
+}
+
+/**
+ * 判定视频流是否为 AV1（批量转码成品）。
+ * 2026-12-03 起播慢诊断：AV1 成品的 moov（含 stsz/stco 逐样本表）实测 6~12MB，
+ * 浏览器直连必须先下完整个索引才出首帧——10Mbps 外网正好 6~12 秒。
+ * 外网改走 fMP4 原样串流（索引被摊到每个分片，起播不再受 moov 大小支配）。
+ * @param {object} videoStream - PlaybackInfo MediaStreams 中 Type==='Video' 的流
+ * @returns {boolean}
+ */
+export function isAv1VideoStream(videoStream) {
+  if (!videoStream) return false;
+  return String(videoStream?.Codec || '').toLowerCase() === 'av1';
+}
+
+/**
+ * 拼 AV1 的 MSE codec 串：av01.<profile>.<level 两位><tier>.<位深>，如 av01.0.08M.10。
+ * PlaybackInfo 的 Level 是 AV1 的 seq_level_idx（8 = Level 4.0），直接补零两位。
+ * @param {object} videoStream
+ * @returns {string}
+ */
+export function buildAv1MseCodec(videoStream) {
+  const profileMap = { main: 0, high: 1, professional: 2 };
+  const profile = profileMap[String(videoStream?.Profile || 'main').toLowerCase()] ?? 0;
+  const levelNum = Number(videoStream?.Level);
+  const level = Number.isFinite(levelNum) ? levelNum : 8;
+  const depthNum = Number(videoStream?.BitDepth);
+  const depth = [8, 10, 12].includes(depthNum) ? depthNum : 8;
+  return `av01.${profile}.${String(level).padStart(2, '0')}M.${String(depth).padStart(2, '0')}`;
 }
 
 /**
@@ -73,6 +106,10 @@ export function canMsePlayVideoStream(videoStream) {
       const tag = String(videoStream?.CodecTag || '').toLowerCase() === 'hev1' ? 'hev1' : 'hvc1';
       const profileId = isHevc10VideoStream(videoStream) ? '2.4' : '1.6';
       return MediaSource.isTypeSupported(`video/mp4; codecs="${tag}.${profileId}.L120.B0"`);
+    }
+    if (codec === 'av1') {
+      // fMP4 分片封装下 MSE 能否吃 AV1（Safari 等无 AV1 解码能力的浏览器返回 false，回落直连）
+      return MediaSource.isTypeSupported(`video/mp4; codecs="${buildAv1MseCodec(videoStream)}"`);
     }
     return false;
   } catch {

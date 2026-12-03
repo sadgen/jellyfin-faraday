@@ -1,7 +1,7 @@
 import Hls from 'hls.js';
 import { jellyfin } from '../api/jellyfinClient';
 import { isNativePlayerAvailable, nativePlayerBridge } from './nativePlayerBridge';
-import { isRemoteNetwork, isHevc10VideoStream, canMsePlayVideoStream } from './streamRouting';
+import { isRemoteNetwork, isHevc10VideoStream, isAv1VideoStream, canMsePlayVideoStream } from './streamRouting';
 
 /**
  * 默认统一 HLS 配置（遵循 JELLYFIN_PLAYBACK_FIX_PLAN.md）
@@ -234,10 +234,10 @@ export class PlaybackSessionController {
     // seek 全面劣化）；2026-11-08 重新引入但收窄为「外网 + HEVC 10-bit」条件分流
     // （局域网 / 8-bit 保持直连秒开，见 shouldRemuxDirectStream）。
     if ((streamQuality === 'direct' || streamQuality === 'remux') && audioStreamIndex === null) {
-      // 原画档路由：'direct' 在外网 + HEVC 10-bit 时自动改走原样串流（Remux HLS，
-      // -c copy 零重编码保原画质，换取 hls.js 60~120s 缓冲垫；局域网 / 非 10-bit
-      // 一律直连，秒开体验不变）；'remux' 为用户显式选择的串流档，不看网络不看位深，
-      // h264/hevc 均可原样串流。探测/判定任一步失败都回落直连，绝不因新逻辑引入起播回归
+      // 原画档路由：'direct' 在外网 + HEVC 10-bit / AV1 时自动改走原样串流（Remux HLS，
+      // -c copy 零重编码保原画质，换取 hls.js 60~120s 缓冲垫；局域网 / 8-bit HEVC /
+      // H.264 一律直连，秒开体验不变）；'remux' 为用户显式选择的串流档，不看网络不看位深，
+      // h264/hevc/av1 均可原样串流。探测/判定任一步失败都回落直连，绝不因新逻辑引入起播回归
       const forced = streamQuality === 'remux';
       const route = await this.resolveDirectRoute(forced);
       if (this.generationId !== currentGeneration) return;
@@ -341,9 +341,10 @@ export class PlaybackSessionController {
         const source = sources.find(s => s?.Id === this.mediaSourceId) || sources[0];
         const video = (source?.MediaStreams || []).find(s => s.Type === 'Video');
         const codec = String(video?.Codec || '').toLowerCase();
+        // AV1 也算原样串流的候选：外网直连时 6~12MB 的 moov 索引就是起播瓶颈
         const eligible = force
-          ? codec === 'hevc' || codec === 'h264'
-          : isHevc10VideoStream(video);
+          ? codec === 'hevc' || codec === 'h264' || codec === 'av1'
+          : isHevc10VideoStream(video) || isAv1VideoStream(video);
         if (eligible && canMsePlayVideoStream(video)) {
           useRemux = true;
           videoCodec = codec;

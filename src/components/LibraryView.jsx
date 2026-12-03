@@ -132,6 +132,12 @@ const MediaCard = memo(function MediaCard({
   const [isNearTop, setIsNearTop] = useState(false);
 
   const cardRef = useRef(null);
+  // 悬停预览防误碰：鼠标停留 300ms 才真正触发雪碧图加载；快速扫过不下载。
+  // 已激活后更新节流 150ms，避免一划到底连续拉多张 1.7MB 雪碧图。
+  const pendingTrickplayTimeRef = useRef(null);
+  const hoverPreviewActiveRef = useRef(false);
+  const hoverDwellTimerRef = useRef(null);
+  const lastTrickplaySetRef = useRef(0);
 
   const isBackdrop = viewLayout === 'backdrop';
   // 封面回退链：Primary(海报/截图封面) → Thumb → Backdrop → 无 tag 兜底；
@@ -263,6 +269,14 @@ const MediaCard = memo(function MediaCard({
   const trickplayTimeRef = useRef(null);
   trickplayTimeRef.current = trickplayTime;
 
+  // 卸载时清掉悬停停留计时，避免组件销毁后定时器仍触发预览请求
+  useEffect(() => () => {
+    if (hoverDwellTimerRef.current) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = null;
+    }
+  }, []);
+
   const startInlineVideo = useCallback(() => {
     if (isNativePlayerAvailable()) {
       const mirrorEl = inlineVideoRef.current;
@@ -350,8 +364,10 @@ const MediaCard = memo(function MediaCard({
       return;
     }
     setAutoPlaying(false); // 起播正片后停掉卡片上的自动预览
-    onPlay(item, trickplayTime);
-  }, [isSelecting, isSeries, item, onOpenDetail, onPlay, onToggleSelect, trickplayTime, toggleInlinePause]);
+    // 用最新指针位置（即使悬停预览还没到 300ms 激活），点哪从哪开始
+    const startAt = trickplayTimeRef.current ?? pendingTrickplayTimeRef.current;
+    onPlay(item, startAt);
+  }, [isSelecting, isSeries, item, onOpenDetail, onPlay, onToggleSelect, toggleInlinePause]);
 
   // 中键点击海报：从头开始播放（startSecond=0 为显式起播点，忽略续播；
   // 剧集由上层解析为 NextUp/第一集后同样从 0 起播）
@@ -375,14 +391,43 @@ const MediaCard = memo(function MediaCard({
     // tpStyle 保持 null → 不渲染预览窗、不拼雪碧图 URL（零请求）。
     // 右键自动预览 / 右下角按钮 / 手机触摸擦洗都是显式操作，走各自处理器，不受此开关影响。
     if (!getAutoTrickplayEnabled()) return;
-    // 自动播放中鼠标移动 = 直接跳转定位，定时器从新位置继续逐帧前进
-    const target = e.currentTarget;    if (!target) return;
+    const target = e.currentTarget;
+    if (!target) return;
     const rect = target.getBoundingClientRect();
     if (!rect.width) return;
     const percent = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const time = durationSec * percent;
+    // 点击起播位置始终用最新指针位置，不受下面的停留/节流影响
+    pendingTrickplayTimeRef.current = time;
     setHoverPercent(percent);
-    setTrickplayTime(durationSec * percent);
-    // Auto-detect boundary: if card top is less than 300px from viewport top, display below!
+
+    // 自动预览中鼠标移动 = 直接跳转定位，定时器从新位置继续逐帧前进
+    if (autoPlayingRef.current) {
+      hoverPreviewActiveRef.current = true;
+      setTrickplayTime(time);
+      setIsNearTop(rect.top < 300);
+      return;
+    }
+
+    // 首次进入卡片：停留 300ms 才激活预览。误碰一扫而过不再下载 1.7MB 雪碧图。
+    if (!hoverPreviewActiveRef.current) {
+      if (!hoverDwellTimerRef.current) {
+        hoverDwellTimerRef.current = setTimeout(() => {
+          hoverDwellTimerRef.current = null;
+          hoverPreviewActiveRef.current = true;
+          lastTrickplaySetRef.current = performance.now();
+          setTrickplayTime(pendingTrickplayTimeRef.current);
+          setIsNearTop(rect.top < 300);
+        }, 300);
+      }
+      return;
+    }
+
+    // 已激活：150ms 节流，快速横扫时不再为每一像素位置拉一张雪碧图
+    const now = performance.now();
+    if (now - lastTrickplaySetRef.current < 150) return;
+    lastTrickplaySetRef.current = now;
+    setTrickplayTime(time);
     setIsNearTop(rect.top < 300);
   }, [durationSec]);
 
@@ -497,6 +542,13 @@ const MediaCard = memo(function MediaCard({
     setIsHovered(false);
     setTrickplayTime(null);
     setHoverPercent(0);
+    // 离开卡片：清掉停留计时与激活态；误碰的 300ms 内不会发起任何雪碧图请求
+    if (hoverDwellTimerRef.current) {
+      clearTimeout(hoverDwellTimerRef.current);
+      hoverDwellTimerRef.current = null;
+    }
+    hoverPreviewActiveRef.current = false;
+    pendingTrickplayTimeRef.current = null;
     // 鼠标离开立即掐掉这张海报的雪碧图预载：误碰一下不再留下 1.7MB 在后台下载
     cancelTrickplayPreloads();
     // 注意：不在这里关闭 Portal 菜单（menuAnchor）——菜单渲染在 body 上，
@@ -574,14 +626,15 @@ const MediaCard = memo(function MediaCard({
       if (onToggleMiniPause) onToggleMiniPause(item.Id);
       return;
     }
+    const startAt = trickplayTimeRef.current ?? pendingTrickplayTimeRef.current;
     if (isMobileViewport || !onOpenMiniWindow) {
       setAutoPlaying(false);
-      onPlay(item, trickplayTime);
+      onPlay(item, startAt);
       return;
     }
     const rect = cardRef.current?.getBoundingClientRect();
-    if (rect && onOpenMiniWindow) onOpenMiniWindow(item, rect, trickplayTime);
-  }, [isBackdrop, isMobileViewport, item, miniState, onOpenMiniWindow, onToggleMiniPause, onPlay, startInlineVideo, toggleInlinePause, trickplayTime]);
+    if (rect && onOpenMiniWindow) onOpenMiniWindow(item, rect, startAt);
+  }, [isBackdrop, isMobileViewport, item, miniState, onOpenMiniWindow, onToggleMiniPause, onPlay, startInlineVideo, toggleInlinePause]);
 
   // 框内播放时点卡片 = 暂停/恢复（避免同条目再开浮窗引发会话搬家）
 

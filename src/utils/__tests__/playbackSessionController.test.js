@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Hls from 'hls.js';
 import { isRemoteNetwork, isHevc10VideoStream, isAv1VideoStream, canMsePlayVideoStream } from '../streamRouting';
+import { cancelTrickplayPreloads } from '../trickplay';
 import {
   isTimeInBuffer,
   secondsToTicks,
@@ -44,6 +45,10 @@ vi.mock('../streamRouting', () => ({
   isHevc10VideoStream: vi.fn(),
   isAv1VideoStream: vi.fn(),
   canMsePlayVideoStream: vi.fn()
+}));
+
+vi.mock('../trickplay', () => ({
+  cancelTrickplayPreloads: vi.fn()
 }));
 
 // Helper to mock HTML5 TimeRanges
@@ -204,6 +209,15 @@ describe('PlaybackSessionController', () => {
         playMethod: 'DirectPlay'
       })
     );
+  });
+
+  it('cancels pending trickplay preloads before starting a stream', async () => {
+    cancelTrickplayPreloads.mockClear();
+
+    await controller.loadStream({ itemId: 'item_preload', streamQuality: 'direct' });
+
+    // 播放/seek 启动前必须掐掉雪碧图预载，避免和视频流抢带宽
+    expect(cancelTrickplayPreloads).toHaveBeenCalledTimes(1);
   });
 
   it('routes external HEVC 10-bit direct playback through remux HLS (DirectStream)', async () => {

@@ -166,7 +166,10 @@ export function prefetchTrickplayFirstSheet(item) {
   const tp = getTrickplayInfo(item);
   if (!tp.hasTrickplay) return;
   const targetId = tp.id || item.Id;
-  preloadTrickplaySprite(`${imageBase()}/Videos/${targetId}/Trickplay/${tp.width}/0.jpg?ApiKey=${jellyfin.auth.token}&MediaSourceId=${targetId}`);
+  preloadTrickplaySprite(
+    `${imageBase()}/Videos/${targetId}/Trickplay/${tp.width}/0.jpg?ApiKey=${jellyfin.auth.token}&MediaSourceId=${targetId}`,
+    { background: true }
+  );
 }
 
 export function observePosterPrefetch(el, item) {
@@ -186,10 +189,47 @@ export function observePosterPrefetch(el, item) {
   return () => posterObserver.unobserve(el);
 }
 
-export function preloadTrickplaySprite(imageUrl) {
-  if (!imageUrl || typeof Image === 'undefined' || spriteCache.has(imageUrl)) return;
+let foregroundPreloadUrl = null;
+
+function abortPreload(url) {
+  const img = preloadImages.get(url);
+  if (img) {
+    try {
+      img.onload = null;
+      img.onerror = null;
+      img.src = ''; // 中止在途请求
+    } catch {}
+    preloadImages.delete(url);
+  }
+  spriteCache.delete(url);
+}
+
+/**
+ * 单张雪碧图预载。
+ * foreground（默认）：当前鼠标正停留/正在擦洗的那一张——立刻取消其它所有预载，
+ *   只让这一张占用带宽/连接。误碰海报产生的旧请求会被后面真正想看的这张顶掉，
+ *   不再出现"想看的那张排在别人后面等 1.7MB×N 下完"。
+ * background：低优先级预热（当前仅旧的整片预载使用）。
+ */
+export function preloadTrickplaySprite(imageUrl, { background = false } = {}) {
+  if (!imageUrl || typeof Image === 'undefined') return;
+  if (!background) {
+    if (foregroundPreloadUrl && foregroundPreloadUrl !== imageUrl) abortPreload(foregroundPreloadUrl);
+    // 清掉排队与其它在途预载（包括误碰过的海报）
+    preloadQueue.length = 0;
+    for (const url of [...preloadImages.keys()]) {
+      if (url !== imageUrl) abortPreload(url);
+    }
+    foregroundPreloadUrl = imageUrl;
+  }
+  if (spriteCache.has(imageUrl)) return;
   spriteCache.add(imageUrl);
   const img = new Image();
+  preloadImages.set(imageUrl, img);
+  const done = () => { preloadImages.delete(imageUrl); };
+  img.onload = done;
+  img.onerror = () => { preloadImages.delete(imageUrl); spriteCache.delete(imageUrl); };
+  try { img.fetchPriority = 'low'; } catch {}
   img.src = imageUrl;
 }
 
@@ -199,6 +239,7 @@ export function preloadTrickplaySprite(imageUrl) {
 // 2 并发在慢链路上总吞吐不变（带宽才是瓶颈），但随时留出余量通道。
 const PRELOAD_CONCURRENCY = 2;
 const preloadQueue = [];
+const preloadImages = new Map(); // url -> Image（播放开始时用于取消在途预载）
 let preloadActive = 0;
 
 function pumpPreloadQueue() {
@@ -208,7 +249,12 @@ function pumpPreloadQueue() {
     spriteCache.add(url);
     preloadActive++;
     const img = new Image();
-    const done = () => { preloadActive--; pumpPreloadQueue(); };
+    preloadImages.set(url, img);
+    const done = () => {
+      preloadImages.delete(url);
+      preloadActive--;
+      pumpPreloadQueue();
+    };
     img.onload = done;
     img.onerror = done;
     img.src = url;
@@ -216,10 +262,24 @@ function pumpPreloadQueue() {
 }
 
 /**
- * 整片雪碧图预热（jellow「缩略图全部预切到内存」的 web 等价）：
- * 开窗时把当前条目的全部 Trickplay 分块图用 Image 预载进浏览器缓存，
- * 滑动 seek 时缩略图零网络等待。上限 40 张防超长片刷爆缓存。
- * 经 2 并发队列逐张下载；换条目时放弃旧条目尚未开始的预载。
+ * 取消所有 trickplay 预载（排队 + 在途）。
+ * 播放/seek 开始时必须调用：10Mbps 上行下，几十张雪碧图（每张数百 KB）
+ * 会和视频流抢带宽/HTTP 连接池，表现为"起播要等 trickplay 下载完"。
+ * 取消后 spriteCache 同步移除，用户真正拖动进度条时仍可按需重新加载。
+ */
+export function cancelTrickplayPreloads() {
+  preloadQueue.length = 0;
+  for (const url of [...preloadImages.keys()]) abortPreload(url);
+  foregroundPreloadUrl = null;
+  preloadActive = 0;
+}
+
+/**
+ * 整片雪碧图预热（jellow「缩略图全部预切到内存」的 web 等价）。
+ * ⚠️ 不要在播放开始时调用：实测 40 张、2 并发会占满 10Mbps 上行带宽，
+ * 视频起播要等这批雪碧图下完（用户体感"播放被 trickplay 卡住"）。
+ * 当前 FloatingVideoWindow 已移除该调用，保留按需加载；
+ * 如未来要用，必须在首帧稳定后且仅在内网/高速链路启用。
  */
 export function preloadAllTrickplaySprites(item) {
   if (!item || typeof Image === 'undefined' || !jellyfin.auth.serverUrl) return;

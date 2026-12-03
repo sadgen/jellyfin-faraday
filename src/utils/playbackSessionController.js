@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import { jellyfin } from '../api/jellyfinClient';
 import { isNativePlayerAvailable, nativePlayerBridge } from './nativePlayerBridge';
 import { isRemoteNetwork, isHevc10VideoStream, isAv1VideoStream, canMsePlayVideoStream } from './streamRouting';
+import { cancelTrickplayPreloads } from './trickplay';
 
 /**
  * 默认统一 HLS 配置（遵循 JELLYFIN_PLAYBACK_FIX_PLAN.md）
@@ -141,6 +142,10 @@ export class PlaybackSessionController {
     autoPlay = true
   }) {
     this.isDestroyed = false;
+
+    // 播放/seek 启动前取消所有 trickplay 预载：雪碧图下载会与视频流抢
+    // 10Mbps 上行带宽和同源连接池，表现为"起播要等 trickplay 下完"。
+    cancelTrickplayPreloads();
 
     // 1. 递增 generationId，使之前正在进行中的旧异步回调失效
     this.generationId++;

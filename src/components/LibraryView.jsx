@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { jellyfin } from '../api/jellyfinClient';
-import { getTrickplayStyle, getTrickplayInfo } from '../utils/trickplay';
+import { getTrickplayStyle, getTrickplayInfo, cancelTrickplayPreloads } from '../utils/trickplay';
 import { detectDuplicateMedia } from '../utils/duplicateChecker';
 import { scanLibraryHealth } from '../utils/healthInspector';
 import { aggregateActors } from '../utils/actorAggregator';
@@ -497,6 +497,8 @@ const MediaCard = memo(function MediaCard({
     setIsHovered(false);
     setTrickplayTime(null);
     setHoverPercent(0);
+    // 鼠标离开立即掐掉这张海报的雪碧图预载：误碰一下不再留下 1.7MB 在后台下载
+    cancelTrickplayPreloads();
     // 注意：不在这里关闭 Portal 菜单（menuAnchor）——菜单渲染在 body 上，
     // 鼠标移出卡片进入菜单会触发本回调，若在此关闭则菜单无法点击。
     // 菜单的关闭由 CardContextMenu 的外部点击 / Esc / 滚动 / 选中项处理。

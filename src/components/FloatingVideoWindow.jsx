@@ -23,7 +23,6 @@ import SubtitleModal from './SubtitleModal';
 import DeleteConfirmModal from './DeleteConfirmModal';
 import QuickTagSelector from './QuickTagSelector';
 import { detectVrVideo } from '../utils/vrDetector';
-import { preloadAllTrickplaySprites } from '../utils/trickplay';
 import { probeStreamStatus, describeVideoMediaError } from '../utils/playbackDiagnostics';
 import { PlaybackSessionController } from '../utils/playbackSessionController';
 import {
@@ -1038,10 +1037,8 @@ export default function FloatingVideoWindow({
     return partDetail || currentPlayingPart;
   }, [currentPartId, item, partDetail, currentPlayingPart]);
 
-  // Trickplay 全量预热：开窗/换分段即预载全部雪碧图，滑动 seek 缩略图零等待
-  useEffect(() => {
-    if (trickplayItem) preloadAllTrickplaySprites(trickplayItem);
-  }, [trickplayItem]);
+  // 不在开窗时全量预热 trickplay：40 张雪碧图会和视频流抢 10Mbps 上行带宽，
+  // 实测会导致起播等 trickplay 下载完。进度条缩略图改为按需加载（见 TrickplayScrubberThumbnail）。
 
   // 形态上报给 App（换片时继承当前窗形态）
   useEffect(() => {

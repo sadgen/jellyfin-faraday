@@ -426,6 +426,28 @@ describe('PlaybackSessionController', () => {
     );
   });
 
+  it('performs native seek for DirectStream remux even when target is outside buffer', async () => {
+    controller.streamQuality = 'direct';
+    controller.playMethod = 'DirectStream';
+    controller.itemId = 'item_av1';
+    controller.playSessionId = 'sess_remux';
+    mockVideo.buffered = createTimeRanges([[0, 20]]);
+
+    await controller.seek(1200);
+
+    // remux VOD 分片已由服务端快速生成，hls.js 自己换片即可，不重启会话
+    expect(mockVideo.currentTime).toBe(1200);
+    expect(mockJellyfin.stopTranscoding).not.toHaveBeenCalled();
+    expect(mockJellyfin.getRemuxHlsUrl).not.toHaveBeenCalled();
+    expect(mockJellyfin.reportPlayback).toHaveBeenCalledWith(
+      'item_av1',
+      1200,
+      false,
+      'Progress',
+      expect.anything()
+    );
+  });
+
   it('performs reload seek with hls.js startPosition when target time is outside buffer', async () => {
     controller.streamQuality = '4000000';
     controller.playMethod = 'Transcode';
@@ -484,6 +506,13 @@ describe('PlaybackSessionController', () => {
     mockVideo.buffered = createTimeRanges([[0, 20]]);
     await controller.seek(9999);
     expect(onTranscodeSeekRestart).not.toHaveBeenCalled();
+
+    // DirectStream(HLS remux)：跨缓冲也原生换片，不抓帧、不重启
+    controller.playMethod = 'DirectStream';
+    mockVideo.buffered = createTimeRanges([[0, 20]]);
+    await controller.seek(1800);
+    expect(onTranscodeSeekRestart).not.toHaveBeenCalled();
+    expect(mockVideo.currentTime).toBe(1800);
 
     // 跨缓冲区转码 seek：重启前抓最后一帧
     controller.streamQuality = '4000000';

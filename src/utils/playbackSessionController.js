@@ -445,8 +445,13 @@ export class PlaybackSessionController {
       return;
     }
 
-    // 原画直推 或 处于转码但目标已在已下载的缓冲队列中
-    if (!this.isTranscoding() || isTimeInBuffer(videoEl, clampedTime)) {
+    // 原画直推 / DirectStream(HLS remux) / 目标已在缓冲队列中 → 原生 seek。
+    // DirectStream 不重启会话：服务端 remux 是 -c copy 整片快速切片（实测 ~1000x 实时），
+    // 目标分片要么已生成，要么 Jellyfin 直接从目标点切片（远跳 100 分钟首字节实测 1.7s），
+    // hls.js 改 currentTime 自己换片即可（实测 1.5s）；重启会话反而要杀进程、重下 playlist、
+    // 重建 MSE，且每次 seek 都让服务端把整片重新写一遍。
+    // 只有 Transcode（真编码，服务端顺序编码跟不上远跳）才需要跨缓冲重启 ffmpeg。
+    if (!this.isTranscoding() || isTimeInBuffer(videoEl, clampedTime) || this.playMethod === 'DirectStream') {
       videoEl.currentTime = clampedTime;
       this.reportProgress(clampedTime);
       return;

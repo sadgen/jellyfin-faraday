@@ -32,7 +32,8 @@ export default function LtxRenameButton({ item, onDone }) {
       if (!res?.ok) throw new Error(res?.error || '改名失败');
       setState('ok');
       setMsg(res.newFolder || '');
-      onDone?.();
+      // 不改 onUpdateItem：改名后 ItemId 已变，按旧 id 打补丁会把卡片弄成失效条目。
+      // 由用户下拉刷新（或下次进入列表）自然拿到新条目。
     } catch (e) {
       setState('error');
       setMsg(String(e?.message || e));
@@ -76,7 +77,7 @@ export default function LtxRenameButton({ item, onDone }) {
         : state === 'ok' ? <Check size={12} /> : <Tag size={12} />}
       <span className="truncate">
         {state === 'busy' ? '改名中…'
-          : state === 'ok' ? `已改名：${msg}（播放记录后台迁移中）`
+          : state === 'ok' ? `已改名：${msg}（刷新可见，播放记录后台迁移）`
           : state === 'error' ? `失败：${msg}`
           : isLtx ? '取消 LTX 后缀' : '重命名为 LTX'}
       </span>

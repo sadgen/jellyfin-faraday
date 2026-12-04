@@ -8,6 +8,7 @@ import { cleanMediaTitle } from '../utils/titleCleaner';
 import { jellyfin } from '../api/jellyfinClient';
 import QuickTagSelector from './QuickTagSelector';
 import ItemFilePath from './ItemFilePath';
+import LtxRenameButton from './LtxRenameButton';
 
 /**
  * 媒体卡片操作菜单（Portal 渲染到 body，fixed 定位）
@@ -239,6 +240,11 @@ export default function CardContextMenu({
       <div className="py-1.5 px-3">
         {/* 原始文件路径（点击复制；无路径的聚合条目自动隐藏） */}
         <ItemFilePath item={item} />
+      </div>
+
+      {/* LTX 目录改名（主库条目才显示；改名后播放记录后台迁移） */}
+      <div className="py-1 border-t border-white/10">
+        <LtxRenameButton item={item} onDone={onUpdateItem} />
       </div>
 
       <div className="py-1">

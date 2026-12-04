@@ -1173,6 +1173,24 @@ export class JellyfinClient {
   }
 
   /**
+   * LTX 目录改名（2026-12-04）：调用 .237 字幕微服务的 /api/library/rename-ltx。
+   * mode='add' 加 " (LTX)" 后缀，'remove' 去掉。改名后 Jellyfin 会重建条目
+   * （ItemId=路径哈希），播放记录由服务端后台迁移，trickplay 自动重建。
+   */
+  async renameItemLtx(itemId, mode = 'add') {
+    const serviceUrl = this.getSubtitleServiceUrl();
+    const res = await fetch(`${serviceUrl}/api/library/rename-ltx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId, mode }),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* 非 JSON 响应 */ }
+    if (!data) throw new Error(`服务返回 HTTP ${res.status}`);
+    return data;
+  }
+
+  /**
    * Search Remote Subtitles
    * 优先通过 Faraday 双源字幕服务（SubtitleCat + 迅雷直连，带人工精校/AI分级），不可达时回退 Jellyfin 插件。
    */

@@ -5,6 +5,7 @@ import { cleanMediaTitle } from '../utils/titleCleaner';
 import { prepareSentinelHandoff } from '../utils/backSentinel';
 import QuickTagSelector from './QuickTagSelector';
 import ItemFilePath from './ItemFilePath';
+import LtxRenameButton from './LtxRenameButton';
 import {
   Play, Star, Eye, EyeOff, Edit3, Sparkles,
   Trash2, RefreshCw, ExternalLink, X, Film,
@@ -104,6 +105,11 @@ export default function MobileActionSheet({
 
         {/* 原始文件路径（点击复制；无路径的聚合条目自动隐藏） */}
         <ItemFilePath item={item} />
+
+        {/* LTX 目录改名（主库条目才显示；改名后播放记录后台迁移） */}
+        <div className="px-3">
+          <LtxRenameButton item={item} onDone={() => onClose?.()} />
+        </div>
 
         {/* Action Buttons Grid */}
         <div className="grid grid-cols-2 gap-2 text-gray-200 font-medium">

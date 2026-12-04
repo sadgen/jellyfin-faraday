@@ -1,28 +1,42 @@
 import { useState } from 'react';
-import { Tag, Loader2, Check } from 'lucide-react';
+import { Tag, Loader2, Check, Eraser } from 'lucide-react';
 import { jellyfin } from '../api/jellyfinClient';
 
 /**
- * LTX 目录改名（2026-12-04 用户需求：网页上点一下就能加/去 LTX 后缀）。
+ * 目录改名（2026-12-04 用户需求：网页上点一下就能改目录名）。
  *
- * 行为：把片目录改成「番号 (LTX)」，目录内视频/字幕等同名文件一起改名，
- *      保持「目录名 == 主文件名」的约定（转码脚本按 $BASE.mp4 找文件）。
+ * 三种动作（按当前目录名自动判断）：
+ *   X          → 「重命名为 LTX」    X → X (LTX)
+ *   X (LTX)    → 「取消 LTX 后缀」   X (LTX) → X
+ *   X (dup)    → 「去掉重复标记」    X (dup) → X（须先删掉另一份，否则目标已存在）
+ *
  * 代价：Jellyfin 会重建条目（ItemId=路径哈希）。播放记录由服务端后台迁移，
  *      trickplay 需重新生成。所以这里要二次确认。
  *
- * 只对主库 /data/zfs_jav 的条目显示；重复条目（(dup)）不显示。
+ * 只对主库 /data/zfs_jav 的条目显示。
  */
-export default function LtxRenameButton({ item, onDone }) {
+const DUP_RE = /\s*\(dup\d*\)\s*$/i;
+
+export default function LtxRenameButton({ item }) {
   const [state, setState] = useState('idle'); // idle | confirm | busy | ok | error
   const [msg, setMsg] = useState('');
 
   const path = item?.Path || '';
   if (!path.startsWith('/data/zfs_jav/')) return null;
   const folder = path.split('/').slice(-2, -1)[0] || '';
-  if (!folder || folder.includes('(dup')) return null;
+  if (!folder) return null;
 
+  const isDup = DUP_RE.test(folder);
   const isLtx = folder.includes(' (LTX)');
-  const mode = isLtx ? 'remove' : 'add';
+  const mode = isDup ? 'dedup' : (isLtx ? 'remove' : 'add');
+
+  const preview = isDup
+    ? `${folder} → ${folder.replace(DUP_RE, '')}`
+    : isLtx
+      ? `${folder} → ${folder.replace(' (LTX)', '')}`
+      : `${folder} → ${folder} (LTX)`;
+
+  const label = isDup ? '去掉重复标记' : (isLtx ? '取消 LTX 后缀' : '重命名为 LTX');
 
   const doRename = async () => {
     setState('busy');
@@ -45,9 +59,12 @@ export default function LtxRenameButton({ item, onDone }) {
       <div className="px-3 py-2 text-[11px] text-amber-200 bg-amber-900/25 rounded">
         <div className="mb-1.5 leading-relaxed">
           改名会让 Jellyfin 重建条目：<b>播放记录自动迁移</b>，trickplay 需重新生成。
-          <div className="text-gray-300 mt-0.5">
-            {isLtx ? `去掉后缀：${folder}` : `加后缀：${folder} → ${folder} (LTX)`}
-          </div>
+          <div className="text-gray-300 mt-0.5">{preview}</div>
+          {isDup && (
+            <div className="text-gray-400 mt-1">
+              提示：另一份没删的话会报「目标目录已存在」，先用 ⋮ → 从磁盘删除 删掉不要的那份。
+            </div>
+          )}
         </div>
         <div className="flex gap-2">
           <button
@@ -67,19 +84,22 @@ export default function LtxRenameButton({ item, onDone }) {
     );
   }
 
+  const Icon = state === 'busy' ? Loader2 : state === 'ok' ? Check : isDup ? Eraser : Tag;
+
   return (
     <button
       onClick={() => setState('confirm')}
       disabled={state === 'busy'}
-      className="w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2 text-emerald-300 disabled:opacity-60"
+      className={`w-full px-3 py-1.5 text-left hover:bg-white/10 flex items-center gap-2 disabled:opacity-60 ${
+        isDup ? 'text-sky-300' : 'text-emerald-300'
+      }`}
     >
-      {state === 'busy' ? <Loader2 size={12} className="animate-spin" />
-        : state === 'ok' ? <Check size={12} /> : <Tag size={12} />}
+      <Icon size={12} className={state === 'busy' ? 'animate-spin' : ''} />
       <span className="truncate">
         {state === 'busy' ? '改名中…'
           : state === 'ok' ? `已改名：${msg}（刷新可见，播放记录后台迁移）`
           : state === 'error' ? `失败：${msg}`
-          : isLtx ? '取消 LTX 后缀' : '重命名为 LTX'}
+          : label}
       </span>
     </button>
   );

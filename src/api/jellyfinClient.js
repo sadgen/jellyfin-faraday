@@ -699,9 +699,10 @@ export class JellyfinClient {
   /**
    * Fetch full item details for editing/playback (On demand only)
    */
-  async getItemDetails(itemId) {
+  async getItemDetails(itemId, fields = '') {
     if (!this.auth.isConfigured || !itemId) return null;
-    const res = await fetch(`${this.auth.serverUrl}/Users/${this.auth.userId}/Items/${itemId}`, {
+    const qs = fields ? `?Fields=${encodeURIComponent(fields)}` : '';
+    const res = await fetch(`${this.auth.serverUrl}/Users/${this.auth.userId}/Items/${itemId}${qs}`, {
       headers: this.getAuthHeaders()
     });
     if (!res.ok) throw new Error(`获取媒体详情失败 (HTTP ${res.status})`);

@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { jellyfin } from '../api/jellyfinClient';
-import { getTrickplayStyle, getTrickplayInfo, cancelTrickplayPreloads } from '../utils/trickplay';
+import { getTrickplayStyle, getTrickplayInfo } from '../utils/trickplay';
 import { detectDuplicateMedia } from '../utils/duplicateChecker';
 import { scanLibraryHealth } from '../utils/healthInspector';
 import { aggregateActors } from '../utils/actorAggregator';
@@ -133,11 +133,12 @@ const MediaCard = memo(function MediaCard({
 
   const cardRef = useRef(null);
   // 悬停预览防误碰：鼠标停留 300ms 才真正触发雪碧图加载；快速扫过不下载。
-  // 已激活后更新节流 150ms，避免一划到底连续拉多张 1.7MB 雪碧图。
+  // 激活后不再对位置更新节流：同一张雪碧图内换帧是纯 CSS background-position，
+  // 零网络请求；150ms 节流会把整片时长压成"几分钟一帧"（用户实测 10s 档雪碧图
+  // 悬停时像每几分钟才换一张），反而失去悬停擦洗的意义。
   const pendingTrickplayTimeRef = useRef(null);
   const hoverPreviewActiveRef = useRef(false);
   const hoverDwellTimerRef = useRef(null);
-  const lastTrickplaySetRef = useRef(0);
 
   const isBackdrop = viewLayout === 'backdrop';
   // 封面回退链：Primary(海报/截图封面) → Thumb → Backdrop → 无 tag 兜底；
@@ -416,17 +417,14 @@ const MediaCard = memo(function MediaCard({
       hoverDwellTimerRef.current = setTimeout(() => {
         hoverDwellTimerRef.current = null;
         hoverPreviewActiveRef.current = true;
-        lastTrickplaySetRef.current = performance.now();
         setTrickplayTime(pendingTrickplayTimeRef.current);
         setIsNearTop(rect.top < 300);
       }, 300);
       return;
     }
 
-    // 已激活：150ms 节流，快速横扫时不再为每一像素位置拉一张雪碧图
-    const now = performance.now();
-    if (now - lastTrickplaySetRef.current < 150) return;
-    lastTrickplaySetRef.current = now;
+    // 已激活：逐次更新（不节流）。同一张雪碧图内只改 background-position，
+    // 不会产生额外请求；跨图时才换 URL（预载层会保留当前+上一张，见 trickplay.js）。
     setTrickplayTime(time);
     setIsNearTop(rect.top < 300);
   }, [durationSec]);
@@ -549,8 +547,10 @@ const MediaCard = memo(function MediaCard({
     }
     hoverPreviewActiveRef.current = false;
     pendingTrickplayTimeRef.current = null;
-    // 鼠标离开立即掐掉这张海报的雪碧图预载：误碰一下不再留下 1.7MB 在后台下载
-    cancelTrickplayPreloads();
+    // 不再在这里 cancelTrickplayPreloads：300ms 停留门槛已经保证"误碰不留下载"，
+    // 而预览激活后用户是真的在看——刚发起的那张雪碧图必须让它下完并进缓存，
+    // 否则每次离开都白下，回头再看还要重新拉（"几分钟才一张图"的元凶）。
+    // 播放/seek 的带宽让路由 playbackSessionController 统一取消。
     // 注意：不在这里关闭 Portal 菜单（menuAnchor）——菜单渲染在 body 上，
     // 鼠标移出卡片进入菜单会触发本回调，若在此关闭则菜单无法点击。
     // 菜单的关闭由 CardContextMenu 的外部点击 / Esc / 滚动 / 选中项处理。

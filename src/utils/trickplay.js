@@ -189,7 +189,12 @@ export function observePosterPrefetch(el, item) {
   return () => posterObserver.unobserve(el);
 }
 
-let foregroundPreloadUrl = null;
+// 最近请求过的前台雪碧图（新 → 旧）。保留当前与上一张的在途下载：
+// 鼠标划过时会连续跨过多张雪碧图，若每张都掐掉上一张，任何一张都来不及下完，
+// 预览只能停在旧图上（表现为"每张雪碧图只闪一下第一帧"）。保留上一张还能让
+// 来回擦洗直接命中缓存。
+const FOREGROUND_KEEP = 2;
+let foregroundPreloadUrls = [];
 
 function abortPreload(url) {
   const img = preloadImages.get(url);
@@ -206,21 +211,20 @@ function abortPreload(url) {
 
 /**
  * 单张雪碧图预载。
- * foreground（默认）：当前鼠标正停留/正在擦洗的那一张——立刻取消其它所有预载，
- *   只让这一张占用带宽/连接。误碰海报产生的旧请求会被后面真正想看的这张顶掉，
- *   不再出现"想看的那张排在别人后面等 1.7MB×N 下完"。
+ * foreground（默认）：当前鼠标正停留/正在擦洗的那一张——清掉排队并只保留
+ *   最近两张在途（当前 + 上一张），更早的游离散图（误碰其他海报留下的）掐掉；
+ *   不掐上一张，保证跨图时至少有一张能下完并进入浏览器缓存。
  * background：低优先级预热（当前仅旧的整片预载使用）。
  */
 export function preloadTrickplaySprite(imageUrl, { background = false } = {}) {
   if (!imageUrl || typeof Image === 'undefined') return;
   if (!background) {
-    if (foregroundPreloadUrl && foregroundPreloadUrl !== imageUrl) abortPreload(foregroundPreloadUrl);
-    // 清掉排队与其它在途预载（包括误碰过的海报）
     preloadQueue.length = 0;
+    foregroundPreloadUrls = [imageUrl, ...foregroundPreloadUrls.filter(url => url !== imageUrl)]
+      .slice(0, FOREGROUND_KEEP);
     for (const url of [...preloadImages.keys()]) {
-      if (url !== imageUrl) abortPreload(url);
+      if (!foregroundPreloadUrls.includes(url)) abortPreload(url);
     }
-    foregroundPreloadUrl = imageUrl;
   }
   if (spriteCache.has(imageUrl)) return;
   spriteCache.add(imageUrl);
@@ -270,7 +274,7 @@ function pumpPreloadQueue() {
 export function cancelTrickplayPreloads() {
   preloadQueue.length = 0;
   for (const url of [...preloadImages.keys()]) abortPreload(url);
-  foregroundPreloadUrl = null;
+  foregroundPreloadUrls = [];
   preloadActive = 0;
 }
 

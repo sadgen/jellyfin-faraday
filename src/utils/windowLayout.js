@@ -134,8 +134,31 @@ export function calculateMaximizedStyle(videoAspect, chromeHeight) {
   };
 }
 
+// 迷你浮窗手动调整后的宽度（宽高比固定，记住宽度即可复现整窗尺寸）
+const MINI_WIDTH_STORAGE_KEY = 'faraday_mini_window_width';
+
+export function getStoredMiniWindowWidth() {
+  try {
+    const raw = Number(localStorage.getItem(MINI_WIDTH_STORAGE_KEY));
+    return Number.isFinite(raw) && raw > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredMiniWindowWidth(width) {
+  try {
+    if (Number.isFinite(width) && width > 0) {
+      localStorage.setItem(MINI_WIDTH_STORAGE_KEY, String(Math.round(width)));
+    }
+  } catch {
+    // 隐私模式下 localStorage 不可写，忽略即可
+  }
+}
+
 /**
- * 海报卡迷你浮窗：约与 trickplay 预览相仿的尺寸，锚定被点海报卡旁——
+ * 海报卡迷你浮窗：默认尺寸 = 三窗布局左侧小窗（slot 1）宽度；
+ * 用户在窗右下角缩放手柄调整过则沿用记忆宽度。锚定被点海报卡旁——
  * 优先右侧，放不下翻左侧，再不行贴屏幕右缘；纵向钳制在页面可用区内。
  * @param {{left:number,top:number,width:number,height:number}} anchorRect 海报卡矩形（视口坐标）
  */
@@ -147,7 +170,14 @@ export function calculateMiniStyle(anchorRect) {
   const gap = 10;
   const headerOffset = 64;
   const bottomOffset = 12;
-  const width = Math.min(420, Math.max(280, Math.round(window.innerWidth * 0.26)));
+  // 默认宽度与三窗布局左侧较小窗口（slot 1）一致；手动调整过的宽度优先。
+  // 下限 260 与缩放手柄的 minW 对齐；上限同时受视口宽/高钳制（记忆值来自大屏时，
+  // 小屏打开也不至于竖向溢出到屏幕外）
+  const smallSlotWidth = calculateSlotStyle(1).width;
+  const maxWidthByViewport = window.innerWidth - padding * 2;
+  const maxWidthByHeight = Math.round((window.innerHeight - headerOffset - bottomOffset - 72) * 16 / 9);
+  const maxWidth = Math.max(260, Math.min(maxWidthByViewport, maxWidthByHeight));
+  const width = Math.round(Math.max(260, Math.min(getStoredMiniWindowWidth() ?? smallSlotWidth, maxWidth)));
   const height = Math.round(width * 9 / 16) + 72; // 视频区 + 头部/底栏 chrome
   // 横向：优先卡片右侧（gap 间距），溢出屏幕翻左侧，再钳制进屏幕
   let left = anchorRect.left + anchorRect.width + gap;

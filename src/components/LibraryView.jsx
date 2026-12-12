@@ -270,6 +270,16 @@ const MediaCard = memo(function MediaCard({
   const trickplayTimeRef = useRef(null);
   trickplayTimeRef.current = trickplayTime;
 
+  // ============ 缩略图模式框内视频：底部悬浮进度条（可拖动 seek） ============
+  // 进度条只跟随真实播放进度（timeupdate 驱动；原生壳由 bridge 回推 timeupdate）；
+  // 拖动期间用本地预览百分比压住播放进度，松手才 seek（对齐浮窗交互）
+  const [inlineProgress, setInlineProgress] = useState(0); // 0-100
+  const [inlineDuration, setInlineDuration] = useState(0);
+  const [inlineDragPercent, setInlineDragPercent] = useState(null); // 拖动预览 0-1
+  const [inlineHoverPercent, setInlineHoverPercent] = useState(null); // 悬停预览 0-1
+  const inlineBarRef = useRef(null);
+  const inlineDragPercentRef = useRef(null);
+
   // 卸载时清掉悬停停留计时，避免组件销毁后定时器仍触发预览请求
   useEffect(() => () => {
     if (hoverDwellTimerRef.current) {
@@ -279,6 +289,10 @@ const MediaCard = memo(function MediaCard({
   }, []);
 
   const startInlineVideo = useCallback(() => {
+    setInlineProgress(0);
+    setInlineDragPercent(null);
+    setInlineHoverPercent(null);
+    inlineDragPercentRef.current = null;
     if (isNativePlayerAvailable()) {
       const mirrorEl = inlineVideoRef.current;
       if (!mirrorEl) return;
@@ -324,6 +338,10 @@ const MediaCard = memo(function MediaCard({
       }
     }
     setInlineState(null);
+    setInlineProgress(0);
+    setInlineDragPercent(null);
+    setInlineHoverPercent(null);
+    inlineDragPercentRef.current = null;
   }, [item.Id]);
 
   // 浏览器模式起播兜底：无手势上下文时 autoplay 可能被策略拦下 → 先试静音重播，
@@ -339,6 +357,123 @@ const MediaCard = memo(function MediaCard({
     }, 250);
     return () => clearTimeout(t);
   }, [inlineState]);
+
+  // 框内视频真实时长：浏览器读 video.duration；原生壳镜像元素 duration 为
+  // bridge 影子属性；两者都还没就绪时退回条目的 RunTimeTicks
+  const getInlineDurationSec = useCallback(() => {
+    const v = inlineVideoRef.current;
+    if (v && Number.isFinite(v.duration) && v.duration > 0) return v.duration;
+    return item.RunTimeTicks ? item.RunTimeTicks / 10000000 : 0;
+  }, [item.RunTimeTicks]);
+
+  // 进度跟随播放（浏览器 timeupdate 原生事件；原生壳 bridge 收到 faradayState 后
+  // 在镜像元素上补派 timeupdate）。拖动/悬停预览期间不覆盖本地预览位置
+  const handleInlineTimeUpdate = useCallback(() => {
+    const v = inlineVideoRef.current;
+    if (!v) return;
+    const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : (item.RunTimeTicks ? item.RunTimeTicks / 10000000 : 0);
+    if (d > 0) {
+      setInlineDuration(d);
+      if (inlineDragPercentRef.current === null) {
+        setInlineProgress(Math.max(0, Math.min(100, ((v.currentTime || 0) / d) * 100)));
+      }
+    }
+  }, [item.RunTimeTicks]);
+
+  // 进度条松手 seek：浏览器直接改 currentTime；原生壳转发 bridge.seek
+  const seekInlineTo = useCallback((percent) => {
+    const d = getInlineDurationSec();
+    if (!(d > 0)) return;
+    const t = Math.max(0, Math.min(d, d * percent));
+    if (isNativePlayerAvailable()) {
+      nativePlayerBridge.seek(item.Id, t);
+      // 原生壳：镜像元素不设 currentTime（会触发 seeking 转发二次 seek），
+      // 位置以原生回推的 faradayState 为准；本地进度先乐观跳到目标
+    } else {
+      const v = inlineVideoRef.current;
+      if (v) { try { v.currentTime = t; } catch {} }
+    }
+    setInlineProgress(percent * 100);
+  }, [getInlineDurationSec, item.Id]);
+
+  const inlinePercentFromClientX = useCallback((clientX) => {
+    const bar = inlineBarRef.current;
+    if (!bar) return null;
+    const rect = bar.getBoundingClientRect();
+    if (!rect.width) return null;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  }, []);
+
+  const handleInlineBarMouseDown = useCallback((e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const p = inlinePercentFromClientX(e.clientX);
+    if (p === null) return;
+    inlineDragPercentRef.current = p;
+    setInlineDragPercent(p);
+    setInlineHoverPercent(p);
+
+    const handleMove = (mv) => {
+      const np = inlinePercentFromClientX(mv.clientX);
+      if (np === null) return;
+      inlineDragPercentRef.current = np;
+      setInlineDragPercent(np);
+      setInlineHoverPercent(np);
+    };
+    const handleUp = (up) => {
+      const np = inlinePercentFromClientX(up.clientX);
+      const finalP = np ?? inlineDragPercentRef.current;
+      inlineDragPercentRef.current = null;
+      setInlineDragPercent(null);
+      setInlineHoverPercent(null);
+      if (finalP !== null) seekInlineTo(finalP);
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+  }, [inlinePercentFromClientX, seekInlineTo]);
+
+  const handleInlineBarMouseMove = useCallback((e) => {
+    if (inlineDragPercentRef.current !== null) return;
+    const p = inlinePercentFromClientX(e.clientX);
+    setInlineHoverPercent(p);
+  }, [inlinePercentFromClientX]);
+
+  const handleInlineBarMouseLeave = useCallback(() => {
+    if (inlineDragPercentRef.current !== null) return;
+    setInlineHoverPercent(null);
+  }, []);
+
+  const handleInlineBarTouchStart = useCallback((e) => {
+    if (e.touches.length !== 1) return;
+    e.stopPropagation();
+    const p = inlinePercentFromClientX(e.touches[0].clientX);
+    if (p === null) return;
+    inlineDragPercentRef.current = p;
+    setInlineDragPercent(p);
+    setInlineHoverPercent(p);
+  }, [inlinePercentFromClientX]);
+
+  const handleInlineBarTouchMove = useCallback((e) => {
+    if (e.touches.length !== 1 || inlineDragPercentRef.current === null) return;
+    e.stopPropagation();
+    const p = inlinePercentFromClientX(e.touches[0].clientX);
+    if (p === null) return;
+    inlineDragPercentRef.current = p;
+    setInlineDragPercent(p);
+    setInlineHoverPercent(p);
+  }, [inlinePercentFromClientX]);
+
+  const handleInlineBarTouchEnd = useCallback((e) => {
+    e.stopPropagation();
+    const finalP = inlineDragPercentRef.current;
+    inlineDragPercentRef.current = null;
+    setInlineDragPercent(null);
+    setInlineHoverPercent(null);
+    if (finalP !== null) seekInlineTo(finalP);
+  }, [seekInlineTo]);
 
   // 框内 trickplay 播放/暂停（复用右键自动预览状态机；暂停=冻结当前帧）
 
@@ -869,9 +1004,69 @@ const MediaCard = memo(function MediaCard({
             autoPlay={inlineState === 'playing' && !isNativePlayerAvailable()}
             playsInline
             controls={false}
+            onTimeUpdate={handleInlineTimeUpdate}
+            onDurationChange={handleInlineTimeUpdate}
+            onLoadedMetadata={handleInlineTimeUpdate}
             onEnded={stopInlineVideo}
             className={`absolute inset-0 w-full h-full object-contain bg-black z-10 ${inlineState ? '' : 'hidden'}`}
           />
+        )}
+
+        {/* 框内视频悬浮进度条（缩略图模式）：贴在缩略图底部、可拖动 seek。
+            播放/暂停时显示；拖动期间本地预览、松手才 seek（对齐浮窗交互）。
+            外层拦截全部冒泡，避免点进度条连带暂停视频 / 长按多选 / 触摸擦洗 */}
+        {isBackdrop && inlineState && (
+          <div
+            className="absolute inset-x-0 bottom-0 z-30 select-none"
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.stopPropagation()}
+            onMouseMove={(e) => e.stopPropagation()}
+          >
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-9 bg-gradient-to-t from-black/70 to-transparent" />
+            <div className="relative px-2 pb-1">
+              {/* 拖动/悬停时间气泡（厘秒位置显示目标时间） */}
+              {(inlineDragPercent !== null || inlineHoverPercent !== null) && (
+                <div
+                  className="absolute -top-4 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/85 backdrop-blur-md border border-cyan-400/50 text-[10px] font-mono font-bold text-cyan-300 whitespace-nowrap pointer-events-none"
+                  style={{ left: `${Math.min(92, Math.max(8, (inlineDragPercent ?? inlineHoverPercent) * 100))}%` }}
+                >
+                  {formatTime((inlineDragPercent ?? inlineHoverPercent) * (inlineDuration > 0 ? inlineDuration : durationSec))}
+                </div>
+              )}
+              <div
+                ref={inlineBarRef}
+                className="relative w-full py-2 -my-2 cursor-pointer touch-none"
+                title="拖动调整播放进度"
+                onMouseDown={handleInlineBarMouseDown}
+                onMouseMove={handleInlineBarMouseMove}
+                onMouseLeave={handleInlineBarMouseLeave}
+                onTouchStart={handleInlineBarTouchStart}
+                onTouchMove={handleInlineBarTouchMove}
+                onTouchEnd={handleInlineBarTouchEnd}
+                onTouchCancel={handleInlineBarTouchEnd}
+              >
+                <div className={`w-full bg-white/25 rounded-full overflow-hidden transition-all ${(inlineDragPercent !== null || inlineHoverPercent !== null) ? 'h-1.5' : 'h-1'}`}>
+                  <div
+                    className="h-full bg-cyan-400 shadow-sm shadow-cyan-400/50 rounded-full"
+                    style={{ width: `${inlineDragPercent !== null ? inlineDragPercent * 100 : inlineProgress}%` }}
+                  />
+                </div>
+                {/* 悬停定位游标（不改变实际进度，只指示将跳转的位置） */}
+                {inlineDragPercent === null && inlineHoverPercent !== null && (
+                  <div
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-0.5 h-2.5 bg-white/80 rounded-full pointer-events-none"
+                    style={{ left: `${inlineHoverPercent * 100}%` }}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
         )}
 
         {/* 右下角三按钮：框内播放视频 / 框内 trickplay / 恢复。

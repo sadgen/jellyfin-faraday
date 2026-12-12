@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { isNativePlayerAvailable, nativePlayerBridge } from '../utils/nativePlayerBridge';
 import { jellyfin } from '../api/jellyfinClient';
-import { calculateSlotStyle, calculateMaximizedStyle } from '../utils/windowLayout';
+import { calculateSlotStyle, calculateMaximizedStyle, setStoredMiniWindowWidth } from '../utils/windowLayout';
 import { useExternalPlayer } from '../hooks/useExternalPlayer';
 import { useTouchGestures } from '../hooks/useTouchGestures';
 import { useVolumeControl } from '../hooks/useVolumeControl';
@@ -1441,12 +1441,14 @@ export default function FloatingVideoWindow({
 
     const startX = e.clientX;
     const startW = layout.width;
+    let lastW = startW;
 
     const handleMouseMove = (moveEvent) => {
       const dx = moveEvent.clientX - startX;
       const minW = 260;
       const maxW = Math.max(minW, window.innerWidth - 20);
       const nextW = Math.max(minW, Math.min(maxW, startW + dx));
+      lastW = nextW;
       setLayout(prev => ({ ...prev, width: nextW }));
       if (scrubberRef.current) {
         setScrubberWidth(scrubberRef.current.getBoundingClientRect().width);
@@ -1455,6 +1457,9 @@ export default function FloatingVideoWindow({
 
     const handleMouseUp = () => {
       setIsResizing(false);
+      // 迷你浮窗（海报卡播放按钮弹出）：记住用户调整后的宽度，下次打开沿用；
+      // 常规三窗槽位尺寸由布局公式决定，不记忆
+      if (windowData.mini) setStoredMiniWindowWidth(lastW);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };

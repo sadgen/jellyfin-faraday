@@ -583,8 +583,7 @@ export default function App() {
     return newId;
   }, []);
 
-  // 桌面壳（desktop-faraday）多窗口入口：按 itemId 打开页面浮窗，
-  // 画面由壳的嵌入 mpv 接管（浮窗 video 同样走 play 拦截）
+  // 桌面壳（desktop-faraday）多窗口入口：按 itemId 打开页面浮窗（浮窗内由页面原生播放）
   useEffect(() => {
     const onOpenFloating = (e) => {
       const itemId = e.detail?.itemId;

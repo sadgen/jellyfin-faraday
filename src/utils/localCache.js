@@ -62,6 +62,51 @@ export function syncLocalCache() {
 export const hasLocalCacheBridge = () =>
   typeof window !== 'undefined' && Boolean(window.desktopFaradayCache);
 
+// ---- 批量加载缓存：多选后把清单交给壳，壳逐个回源落盘、每完成一项回报一次进度 ----
+
+/** 这版壳支不支持批量加载（早期壳的桥只有快照） */
+export const canPrefetchCache = () =>
+  hasLocalCacheBridge() &&
+  typeof window.desktopFaradayCache.prefetch === 'function' &&
+  typeof window.desktopFaradayCache.stats === 'function';
+
+/**
+ * 两套缓存的占用与配额（开始加载前估算装不装得下）：
+ * { index: { usedBytes, quotaBytes, count, avgBytes } | null, images: { usedBytes, quotaBytes, avgTrickplayBytes } | null }
+ */
+export function getCacheStats() {
+  return window.desktopFaradayCache.stats();
+}
+
+/**
+ * 开始一个加载任务，同一时间只能跑一个。
+ * targets：kind='index' 是 [{ itemId, url }]（流地址，壳按它算缓存键）；
+ *          kind='trickplay' 是雪碧图地址数组（faraday-img://…，与悬停预览同一个地址）。
+ * → Promise<{ ok: true, jobId } | { ok: false, reason: 'busy' | 'unavailable' | 'empty' }>
+ */
+export function startCachePrefetch(kind, targets) {
+  return window.desktopFaradayCache.prefetch({ kind, targets });
+}
+
+/** 取消：不再开始新的，在途的那几项下完为止（都是缓存，下完无害） */
+export function cancelCachePrefetch(jobId) {
+  try {
+    window.desktopFaradayCache.cancelPrefetch?.(jobId);
+  } catch {
+    // 桥不可用时忽略
+  }
+}
+
+/**
+ * 进度：壳每完成一项推一次
+ * { jobId, kind, total, done, fetched, cached, unsupported, failed, missing, bytes, finished, cancelled }
+ */
+export function subscribeCachePrefetch(listener) {
+  const handler = (e) => listener(e.detail);
+  window.addEventListener('faraday:cache-prefetch', handler);
+  return () => window.removeEventListener('faraday:cache-prefetch', handler);
+}
+
 /** 条目的缓存状态：'none' | 'index' | 'trickplay' | 'both' */
 export function cacheStateOf(cache, itemId) {
   const id = String(itemId).toLowerCase();

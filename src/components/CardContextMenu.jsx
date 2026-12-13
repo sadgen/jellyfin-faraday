@@ -106,6 +106,8 @@ export default function CardContextMenu({
   return createPortal(
     <div
       ref={menuRef}
+      // 自己响应 Esc（关菜单）：标出来，媒体库的「Esc 退出多选」看到有这一层就不抢
+      data-esc-layer
       style={{
         position: 'fixed',
         left: pos?.left ?? -9999,

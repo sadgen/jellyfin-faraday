@@ -33,7 +33,9 @@ export function getTrickplayInfo(item, { preferredWidth = null, preferredSourceI
     id: item?.Id || null,
     cols: 10,
     rows: 10,
-    hasTrickplay: false
+    hasTrickplay: false,
+    // 服务器实际生成了多少格缩略图（清单带 ThumbnailCount 时）；没有这个字段的老服务器为 null
+    thumbnailCount: null
   };
 
   if (!item) return defaultRet;
@@ -73,10 +75,12 @@ export function getTrickplayInfo(item, { preferredWidth = null, preferredSourceI
   let interval = 10;
   let cols = 10;
   let rows = 10;
+  let thumbnailCount = null;
 
   if (config.Width && !config[config.Width]) {
     width = config.Width;
     if (config.Height) height = config.Height;
+    if (Number.isFinite(config.ThumbnailCount) && config.ThumbnailCount > 0) thumbnailCount = config.ThumbnailCount;
     let rawInterval = config.Interval || 10000;
     if (rawInterval > 1000000) interval = rawInterval / 10000000;
     else if (rawInterval > 100) interval = rawInterval / 1000;
@@ -107,6 +111,7 @@ export function getTrickplayInfo(item, { preferredWidth = null, preferredSourceI
     const m = config[width.toString()] || config[width];
     if (m) {
       if (m.Height) height = m.Height;
+      if (Number.isFinite(m.ThumbnailCount) && m.ThumbnailCount > 0) thumbnailCount = m.ThumbnailCount;
       let rawInterval = m.Interval || 10000;
       if (rawInterval > 1000000) interval = rawInterval / 10000000;
       else if (rawInterval > 100) interval = rawInterval / 1000;
@@ -147,8 +152,35 @@ export function getTrickplayInfo(item, { preferredWidth = null, preferredSourceI
     id,
     cols: Math.max(1, cols),
     rows: Math.max(1, rows),
-    hasTrickplay: true
+    hasTrickplay: true,
+    thumbnailCount
   };
+}
+
+/**
+ * 条目全部雪碧图的地址，按播放顺序 0..n-1（批量加载缩略图缓存用）。
+ * 张数优先用清单里的 ThumbnailCount（服务器实际生成了多少格），没有这个字段的按
+ * 时长 ÷ 间隔推算；至少 1 张（再短的片也有第 0 帧）。
+ * 地址与 getTrickplayStyle 拼的是同一个 → 壳内落进同一个缓存键，之后悬停/拖进度直接命中。
+ */
+export function getTrickplaySheetUrls(item, { preferredSourceId = null } = {}) {
+  if (!item || !jellyfin.auth.serverUrl) return [];
+  const tp = getTrickplayInfo(item, { preferredSourceId });
+  if (!tp.hasTrickplay) return [];
+  const targetId = tp.id || item.Id;
+  const isSprite = tp.cols > 1 && tp.rows > 1;
+  const tilesPerSheet = isSprite ? tp.cols * tp.rows : 1;
+  let tiles = tp.thumbnailCount;
+  if (!tiles) {
+    const durationSec = item.RunTimeTicks ? item.RunTimeTicks / 10000000 : 0;
+    tiles = Math.floor(durationSec / tp.interval);
+  }
+  const count = Math.max(1, Math.ceil(tiles / tilesPerSheet));
+  const urls = [];
+  for (let i = 0; i < count; i++) {
+    urls.push(`${imageBase()}/Videos/${targetId}/Trickplay/${tp.width}/${i}.jpg?ApiKey=${jellyfin.auth.token}&MediaSourceId=${targetId}`);
+  }
+  return urls;
 }
 
 const spriteCache = new Set();

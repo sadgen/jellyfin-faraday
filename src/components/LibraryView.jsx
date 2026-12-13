@@ -19,9 +19,13 @@ import CardContextMenu from './CardContextMenu';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
 import CacheBadge from './CacheBadge';
 import { BADGE_FILTER_OPTIONS, matchesBadgeFilter, nextBadgeMode } from '../utils/subtitleBadge';
-import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES, matchesCacheFilter } from '../utils/localCache';
+import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES, matchesCacheFilter, canPrefetchCache } from '../utils/localCache';
+import { rangeSelection, applyRangeSelection, rectIntersects } from '../utils/selection';
+import { armLongPress } from '../utils/longPress';
 import ServerSwitchMenu from './ServerSwitchMenu';
 import SeriesPage from './SeriesPage';
+import { CachePrefetchButtons, CachePrefetchStatus } from './CachePrefetchBar';
+import { useCachePrefetchJob } from '../hooks/useCachePrefetch';
 import {
   Play, Pause, Images, Star, Eye, Search,
   Trash2, Folder, Film,
@@ -33,6 +37,17 @@ import { nativePlayerBridge, isNativePlayerAvailable } from '../utils/nativePlay
 
 // 桌面壳（preload 在页面脚本之前就暴露了缓存桥）才有本地缓存筛选；浏览器/安卓里不出现
 const HAS_CACHE_BRIDGE = hasLocalCacheBridge();
+// 多选底栏的「加载索引缓存 / 加载缩略图缓存」：要壳带批量加载通道（旧壳只有快照）
+const CAN_PREFETCH_CACHE = canPrefetchCache();
+
+// 多选态下可以鼠标框选的页签（演职员页签有自己的一套演员框选，不在此列）
+const MARQUEE_TABS = ['items', 'duplicates', 'health', 'folder'];
+// 框选：按住移动超过这么多像素才算拖动（以内算点按，照常勾选/取消这一张）
+const MARQUEE_MIN_DISTANCE = 6;
+// 框选：指针停在滚动区上/下边缘这么多像素以内就持续滚屏
+const MARQUEE_EDGE = 40;
+
+const isFileEntry = (it) => !it.IsFolder && it.Type !== 'Folder' && it.Type !== 'CollectionFolder';
 
 const SUB_TABS = [
   { id: 'items', label: '影片', icon: Film },
@@ -124,6 +139,8 @@ const MediaCard = memo(function MediaCard({
   isSelecting = false,
   isMobileViewport = false,
   belowFloatingWindows = false,
+  // LibraryView 的 ref：框选拖动中为 true（ref 身份稳定，不触发卡片重渲染）
+  selectDragRef = null,
   onToggleSelect,
   onPlay,
   onPlayModal,
@@ -201,9 +218,10 @@ const MediaCard = memo(function MediaCard({
   };
 
   const rafIdRef = useRef(null);
-  const longPressTimerRef = useRef(null);
   const isLongPressActiveRef = useRef(false);
   const startPosRef = useRef({ x: 0, y: 0 });
+  // 在途的长按计时（见 utils/longPress.js）；框选拖动期间为 true，用来暂停悬停预览
+  const cancelSelectPressRef = useRef(null);
   // 触摸擦洗会话状态（touchend 重置）：started=已记录起点 / scrubbing=横向擦洗中 /
   // canceled=判定为滚动 / startPercent=擦洗激活瞬间的时间锚点（全屏相对映射基准）
   const touchScrubRef = useRef({ started: false, scrubbing: false, canceled: false, startX: 0, startY: 0, startPercent: 0 });
@@ -219,8 +237,8 @@ const MediaCard = memo(function MediaCard({
     lastPointerTypeRef.current = e.pointerType || 'mouse';
     startPosRef.current = { x: e.clientX, y: e.clientY };
     isLongPressActiveRef.current = false;
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = setTimeout(() => {
+    cancelSelectPressRef.current?.();
+    cancelSelectPressRef.current = armLongPress(e.currentTarget, () => {
       isLongPressActiveRef.current = true;
       if (onToggleSelect) {
         onToggleSelect(item.Id);
@@ -234,25 +252,26 @@ const MediaCard = memo(function MediaCard({
           // ignore
         }
       }));
-    }, 800);  // 800ms：450ms 会撞上擦洗 trickplay 前手指在触点的犹豫期（300~700ms）造成误多选
+    }, 800, { leaveOnExit: e.pointerType !== 'touch' });  // 800ms：450ms 会撞上擦洗 trickplay 前手指在触点的犹豫期（300~700ms）造成误多选
   }, [item.Id, onToggleSelect]);
 
   const handlePointerMove = useCallback((e) => {
-    if (!longPressTimerRef.current) return;
+    if (!cancelSelectPressRef.current) return;
     const dx = Math.abs(e.clientX - startPosRef.current.x);
     const dy = Math.abs(e.clientY - startPosRef.current.y);
     if (dx > 10 || dy > 10) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+      cancelSelectPressRef.current();
+      cancelSelectPressRef.current = null;
     }
   }, []);
 
   const handlePointerUp = useCallback(() => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
+    cancelSelectPressRef.current?.();
+    cancelSelectPressRef.current = null;
   }, []);
+
+  // 卸载时作废在途的长按计时（否则计时器到点还会切换一次选中）
+  useEffect(() => () => { cancelSelectPressRef.current?.(); }, []);
 
   // 右键缩略图/海报：从鼠标当前位置开始自动播放 trickplay（再右键一次停止）。
   // 不弹浏览器菜单；自动预览与悬停解耦——鼠标移开继续播，换卡不受影响。
@@ -505,7 +524,8 @@ const MediaCard = memo(function MediaCard({
     if (isSelecting) {
       e.preventDefault();
       e.stopPropagation();
-      if (onToggleSelect) onToggleSelect(item.Id);
+      // Shift 点按 = 从锚点连选到这一张（见 LibraryView handleToggleSelect）
+      if (onToggleSelect) onToggleSelect(item.Id, { range: e.shiftKey });
       return;
     }
     if (isSeries) {
@@ -589,8 +609,9 @@ const MediaCard = memo(function MediaCard({
   // 写两个 onPointerMove 属性会静默后者覆盖前者（esbuild 无警告），曾致悬停预览整体失效
   const handleCoverPointerMove = useCallback((e) => {
     handlePointerMove(e);
-    if (e.pointerType === 'mouse') handleCoverMouseMove(e);
-  }, [handlePointerMove, handleCoverMouseMove]);
+    // 框选拖动中不弹悬停预览（鼠标扫过谁谁弹一张 540px 的窗，还会顺手下载雪碧图）
+    if (e.pointerType === 'mouse' && !selectDragRef?.current) handleCoverMouseMove(e);
+  }, [handlePointerMove, handleCoverMouseMove, selectDragRef]);
 
   // Touch tracking for mobile devices (trickplay follows finger)
   // 手机手指易颤：竖版海报把整部片长压在一百多像素宽度上，1px 抖动就是几分钟跳帧。
@@ -1257,8 +1278,12 @@ const MediaCard = memo(function MediaCard({
             右下角三播放按钮 + 时间徽章 + 进度线占满，窄屏放不下两排按钮。
             桌面专属（hidden md:flex）：触摸端没有 hover，靠粘性 hover 露出
             的那一下点按就是起播点按，永远抢不到；移动端改走右上角常显 ⋮。
-            顶部仅在悬停显示时与角标短暂重叠（z-30 > z-20），可接受 */}
-        <div className="hidden md:flex absolute inset-x-2 top-2 z-30 items-center justify-between opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+            顶部仅在悬停显示时与角标短暂重叠（z-30 > z-20），可接受。
+            多选模式下左上角是勾选框，整排右移让开（left-10），否则悬停时这排
+            盖在勾选框上，点下去成了切收藏而不是切选中 */}
+        <div className={`hidden md:flex absolute top-2 z-30 items-center justify-between opacity-0 group-hover:opacity-100 transition-opacity duration-200 ${
+          isSelecting ? 'left-10 right-2' : 'inset-x-2'
+        }`}>
           <div className="flex items-center gap-1">
             <button
               onClick={(e) => { e.stopPropagation(); onToggleFavorite(item); }}
@@ -1339,8 +1364,15 @@ const MediaCard = memo(function MediaCard({
 
       {/* Title & Metadata Footer */}
       <div className="p-2.5 flex flex-col gap-0.5 min-w-0">
-        <div 
-          onClick={() => isSeries ? ((onOpenSeries || onOpenDetail)?.(item)) : onPlay(item)}
+        <div
+          onClick={(e) => {
+            // 多选态：标题区也在卡片里，点了同样是勾选（Shift = 连选），不播放
+            if (isSelecting) {
+              if (onToggleSelect) onToggleSelect(item.Id, { range: e.shiftKey });
+              return;
+            }
+            isSeries ? ((onOpenSeries || onOpenDetail)?.(item)) : onPlay(item);
+          }}
           className="text-xs font-semibold text-white truncate group-hover:text-cyan-300 transition cursor-pointer" 
           title={item.Name}
         >
@@ -1413,16 +1445,16 @@ const MediaListRow = memo(function MediaListRow({
     return `${mins}分钟`;
   }, [isSeries, seriesInfoText, item.RunTimeTicks]);
 
-  const longPressTimerRef = useRef(null);
   const isLongPressActiveRef = useRef(false);
+  const cancelSelectPressRef = useRef(null);
   const startPosRef = useRef({ x: 0, y: 0 });
 
   const handlePointerDown = useCallback((e) => {
     if (e.button !== undefined && e.button !== 0) return;
     startPosRef.current = { x: e.clientX, y: e.clientY };
     isLongPressActiveRef.current = false;
-    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    longPressTimerRef.current = setTimeout(() => {
+    cancelSelectPressRef.current?.();
+    cancelSelectPressRef.current = armLongPress(e.currentTarget, () => {
       isLongPressActiveRef.current = true;
       if (onToggleSelect) onToggleSelect(item.Id);
       // 震动延迟到批量操作栏实际绘制的帧（双 rAF），与视觉反馈同步
@@ -1433,25 +1465,26 @@ const MediaListRow = memo(function MediaListRow({
           // ignore
         }
       }));
-    }, 800);  // 800ms：450ms 会撞上擦洗 trickplay 前手指在触点的犹豫期（300~700ms）造成误多选
+    }, 800, { leaveOnExit: e.pointerType !== 'touch' });  // 800ms：450ms 会撞上擦洗 trickplay 前手指在触点的犹豫期（300~700ms）造成误多选
   }, [item.Id, onToggleSelect]);
 
   const handlePointerMove = useCallback((e) => {
-    if (!longPressTimerRef.current) return;
+    if (!cancelSelectPressRef.current) return;
     const dx = Math.abs(e.clientX - startPosRef.current.x);
     const dy = Math.abs(e.clientY - startPosRef.current.y);
     if (dx > 10 || dy > 10) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
+      cancelSelectPressRef.current();
+      cancelSelectPressRef.current = null;
     }
   }, []);
 
   const handlePointerUp = useCallback(() => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
+    cancelSelectPressRef.current?.();
+    cancelSelectPressRef.current = null;
   }, []);
+
+  // 卸载时作废在途的长按计时
+  useEffect(() => () => { cancelSelectPressRef.current?.(); }, []);
 
   const handleRowClick = useCallback((e) => {
     if (isLongPressActiveRef.current) {
@@ -1463,7 +1496,8 @@ const MediaListRow = memo(function MediaListRow({
     if (isSelecting) {
       e.preventDefault();
       e.stopPropagation();
-      if (onToggleSelect) onToggleSelect(item.Id);
+      // Shift 点按 = 从锚点连选到这一张（见 LibraryView handleToggleSelect）
+      if (onToggleSelect) onToggleSelect(item.Id, { range: e.shiftKey });
       return;
     }
     if (isSeries) {
@@ -2567,21 +2601,209 @@ export default function LibraryView({
   // Multi-select management
   const isSelecting = selectedItemIds.size > 0;
 
-  const handleToggleSelect = useCallback((itemId) => {
-    setSelectedItemIds(prev => {
+  // Shift 连选按「展示顺序」算范围：影片类页签是筛选/排序后的列表，文件夹页签是视频文件区
+  const orderedSelectIds = useMemo(
+    () => (activeSubTab === 'folder'
+      ? sortedFolderItems.filter(isFileEntry).map((it) => it.Id)
+      : displayItems.map((it) => it.Id)),
+    [activeSubTab, sortedFolderItems, displayItems]
+  );
+  const orderedSelectIdsRef = useRef(orderedSelectIds);
+  orderedSelectIdsRef.current = orderedSelectIds;
+  // 连选的锚点 = 最近一次普通点按 / 长按选中的条目；lastRange = 上一次连选的那段
+  const selectAnchorRef = useRef(null);
+  const lastRangeRef = useRef(new Set());
+
+  /** 勾选/取消这一条。opts.range（Shift 点按）= 从锚点连选到这里：
+   *  再 Shift 点到别处时上一次那段先撤掉——范围跟着调整，不一段段累加；
+   *  范围之外原本单独点选的不动。锚点不在当前列表里（被筛掉/换了页签）就当普通点按。 */
+  const handleToggleSelect = useCallback((itemId, { range = false } = {}) => {
+    const ids = range ? rangeSelection(orderedSelectIdsRef.current, selectAnchorRef.current, itemId) : null;
+    if (ids) {
+      const previous = lastRangeRef.current;
+      lastRangeRef.current = ids;
+      setSelectedItemIds((prev) => applyRangeSelection(prev, ids, previous));
+      return;
+    }
+    selectAnchorRef.current = itemId;
+    lastRangeRef.current = new Set();
+    setSelectedItemIds((prev) => {
       const next = new Set(prev);
-      if (next.has(itemId)) {
-        next.delete(itemId);
-      } else {
-        next.add(itemId);
-      }
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
       return next;
     });
   }, []);
 
+  const resetSelectionRefs = useCallback(() => {
+    selectAnchorRef.current = null;
+    lastRangeRef.current = new Set();
+  }, []);
+
   const handleClearSelection = useCallback(() => {
     setSelectedItemIds(new Set());
-  }, []);
+    resetSelectionRefs();
+  }, [resetSelectionRefs]);
+
+  // 最后一条被取消勾选、多选态自己退出时，锚点一并作废
+  useEffect(() => {
+    if (selectedItemIds.size === 0) resetSelectionRefs();
+  }, [selectedItemIds.size, resetSelectionRefs]);
+
+  // Esc 退出多选。输入框（关联想等）、卡片菜单和全屏弹窗这些自己会响应 Esc 的层打开时让给它们
+  useEffect(() => {
+    if (!isSelecting) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const t = e.target;
+      if (t?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('[data-esc-layer], .fixed.inset-0.z-50')) return;
+      handleClearSelection();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isSelecting, handleClearSelection]);
+
+  // ---- 鼠标框选（多选态下）：按住拖动画出选框，扫过的卡片全部选中；Ctrl/⌘ 按住拖 = 取消勾选 ----
+  // 只认鼠标：触屏有擦洗/滚动手势，长按后逐个点选即可。扫过即选中、拖回来不撤（可反复几笔累加）。
+  const gridScrollRef = useRef(null);
+  const marqueeBoxRef = useRef(null);
+  const selectDragRef = useRef(false);
+  const marqueeEnabled = isSelecting && MARQUEE_TABS.includes(activeSubTab) && !seriesPageActive;
+  useEffect(() => {
+    const el = gridScrollRef.current;
+    const box = marqueeBoxRef.current;
+    if (!el || !marqueeEnabled) return undefined;
+    let drag = null;      // { sx, sy, x, y, active, remove, swept }
+    let pending = null;   // 新扫到的卡片攒到下一帧一次性提交（每个 pointermove 都改状态会把整页重渲染拖卡）
+    let frame = 0;
+    let suppressClick = false;
+
+    const boxRect = () => ({
+      left: Math.min(drag.sx, drag.x),
+      right: Math.max(drag.sx, drag.x),
+      top: Math.min(drag.sy, drag.y),
+      bottom: Math.max(drag.sy, drag.y)
+    });
+    const sweep = () => {
+      if (!pending) return;
+      const { left, right, top, bottom } = boxRect();
+      el.querySelectorAll('[data-item-id]').forEach((card) => {
+        const rc = card.getBoundingClientRect();
+        if (!rc.width || !rectIntersects(rc, { left, right, top, bottom })) return;
+        const id = card.getAttribute('data-item-id');
+        if (drag.swept.has(id)) return;
+        drag.swept.add(id);
+        pending[drag.remove ? 'remove' : 'add'].push(id);
+      });
+    };
+    const flush = () => {
+      if (!pending || (!pending.add.length && !pending.remove.length)) return;
+      const batch = pending;
+      // 提交后换一个空篮子接着攒（不能置空：下一张扫到的卡片还要往里放）
+      pending = { add: [], remove: [] };
+      setSelectedItemIds((prev) => {
+        const next = new Set(prev);
+        batch.remove.forEach((id) => next.delete(id));
+        batch.add.forEach((id) => next.add(id));
+        return next;
+      });
+    };
+    const paint = () => {
+      if (!box) return;
+      const { left, right, top, bottom } = boxRect();
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+      box.style.width = `${right - left}px`;
+      box.style.height = `${bottom - top}px`;
+    };
+    const tick = () => {
+      frame = requestAnimationFrame(tick);
+      if (!drag) return;
+      // 指针停在滚动区上/下边缘：持续滚屏，新露出的卡片照常框进来
+      const base = el.getBoundingClientRect();
+      const overBottom = drag.y - (base.bottom - MARQUEE_EDGE);
+      const overTop = base.top + MARQUEE_EDGE - drag.y;
+      if (overBottom > 0 || overTop > 0) {
+        const before = el.scrollTop;
+        el.scrollTop = before + (overBottom > 0 ? Math.min(28, overBottom * 0.5) : -Math.min(28, overTop * 0.5));
+        if (el.scrollTop !== before) sweep();
+      }
+      flush();
+    };
+    const onDown = (e) => {
+      suppressClick = false;
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      const target = e.target;
+      // 卡片上的按钮（收藏/详情/播放/更多…）各管各的事，不从它们起框
+      if (!target?.closest || target.closest('button, input, select, textarea, a, [role="button"]')) return;
+      if (!target.closest('[data-item-id]')) return;
+      drag = { sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, active: false, remove: e.ctrlKey || e.metaKey, swept: new Set() };
+    };
+    const onMove = (e) => {
+      if (!drag) return;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      if (!drag.active) {
+        if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < MARQUEE_MIN_DISTANCE) return;
+        drag.active = true;
+        selectDragRef.current = true;
+        pending = { add: [], remove: [] };
+        if (box) box.style.display = 'block';
+        frame = requestAnimationFrame(tick);
+      }
+      if (e.cancelable) e.preventDefault();
+      sweep();
+      paint();
+    };
+    const onUp = () => {
+      if (!drag) return;
+      const wasActive = drag.active;
+      drag = null;
+      cancelAnimationFrame(frame);
+      flush();
+      selectDragRef.current = false;
+      if (box) box.style.display = 'none';
+      if (wasActive) {
+        // 松手后浏览器还会补一个 click（落在起按的卡片，或起按/松开两处的公共祖先）：拦掉，
+        // 否则会把起按的那张卡反选。click 与 pointerup 同一轮派发，下一轮兜底复位
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 0);
+      }
+    };
+    const onClickCapture = (e) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    const onDragStart = (e) => e.preventDefault();
+    el.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+    el.addEventListener('click', onClickCapture, true);
+    el.addEventListener('dragstart', onDragStart);
+    return () => {
+      cancelAnimationFrame(frame);
+      selectDragRef.current = false;
+      if (box) box.style.display = 'none';
+      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      el.removeEventListener('click', onClickCapture, true);
+      el.removeEventListener('dragstart', onDragStart);
+    };
+  }, [marqueeEnabled]);
+
+  // 多选底栏的「加载索引缓存 / 加载缩略图缓存」（仅桌面壳；任务在壳里跑，这里只收进度）
+  const selectedItems = useMemo(() => items.filter((it) => selectedItemIds.has(it.Id)), [items, selectedItemIds]);
+  const cachePrefetch = useCachePrefetchJob({ enabled: CAN_PREFETCH_CACHE, items: selectedItems, localCache });
+  // 卡片是 memo 的：回调要保持同一身份，否则 LibraryView 每次重渲染（勾选、框选）整墙卡片都跟着重渲染
+  const openActionSheet = useCallback((it) => setActionSheetItem(it), []);
 
   // 手机返回键接管：多选批量栏或操作面板打开时压入返回哨兵——后退一次
   // 关闭面板并取消选择（与 App 浮窗哨兵共存：层激活期间浮窗后退挂起）
@@ -2693,6 +2915,8 @@ export default function LibraryView({
   }, [displayItems, selectedItemIds]);
 
   const handleSelectAllVisible = useCallback(() => {
+    // 整体改了选择：上一次连选的那段不再有效（否则下次 Shift 点按会把它整段撤掉）
+    lastRangeRef.current = new Set();
     setSelectedItemIds(prev => {
       const next = new Set(prev);
       if (isAllVisibleSelected) {
@@ -3994,6 +4218,7 @@ export default function LibraryView({
 
       {/* Main Content Viewport with Infinite Progressive Loading */}
       <div
+        ref={gridScrollRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto p-1.5 sm:p-2.5 pb-24 md:pb-20"
       >
@@ -4216,7 +4441,7 @@ export default function LibraryView({
                               onOpenIdentify={onOpenIdentify}
                               onRefreshMetadata={handleRefreshMetadata}
                               onDelete={handleDelete}
-                              onOpenActionSheet={(it) => setActionSheetItem(it)}
+                              onOpenActionSheet={openActionSheet}
                             />
                           ))}
                       </div>
@@ -4243,6 +4468,7 @@ export default function LibraryView({
                 onCloseMiniWindow={onCloseMiniWindow}
                 onToggleMiniPause={onToggleMiniPause}
                               onToggleSelect={handleToggleSelect}
+                              selectDragRef={selectDragRef}
                               onPlay={onPlaySingleItem}
                               onPlayModal={onPlayModal}
                               onPlayVr={onPlayVr}
@@ -4254,15 +4480,15 @@ export default function LibraryView({
                               onOpenIdentify={onOpenIdentify}
                               onRefreshMetadata={handleRefreshMetadata}
                               onDelete={handleDelete}
-                              onOpenActionSheet={(it) => setActionSheetItem(it)}
+                              onOpenActionSheet={openActionSheet}
                             />
                           ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
         )}
 
@@ -4885,7 +5111,7 @@ export default function LibraryView({
                     onRefreshMetadata={handleRefreshMetadata}
                     onDelete={handleDelete}
                     onUpdateItem={onUpdateItem}
-                    onOpenActionSheet={(it) => setActionSheetItem(it)}
+                    onOpenActionSheet={openActionSheet}
                   />
                 ))}
               </div>
@@ -4912,6 +5138,7 @@ export default function LibraryView({
                 onCloseMiniWindow={onCloseMiniWindow}
                 onToggleMiniPause={onToggleMiniPause}
                     onToggleSelect={handleToggleSelect}
+                    selectDragRef={selectDragRef}
                     onPlay={onPlaySingleItem}
                     onPlayModal={onPlayModal}
                     onPlayVr={onPlayVr}
@@ -4924,7 +5151,7 @@ export default function LibraryView({
                     onRefreshMetadata={handleRefreshMetadata}
                     onDelete={handleDelete}
                     onUpdateItem={onUpdateItem}
-                    onOpenActionSheet={(it) => setActionSheetItem(it)}
+                    onOpenActionSheet={openActionSheet}
                   />
                 ))}
               </div>
@@ -4935,9 +5162,18 @@ export default function LibraryView({
         )}
       </div>
 
-      {/* Floating Multi-Select Batch Action Bar */}
-      {selectedItemIds.size > 0 && (
+      {/* 框选的选框（位置由框选逻辑直接改样式，不走 React 状态） */}
+      <div
+        ref={marqueeBoxRef}
+        className="hidden fixed z-[9998] pointer-events-none rounded-sm border border-cyan-400/90 bg-cyan-400/10"
+      />
+
+      {/* Floating Multi-Select Batch Action Bar
+          加载缓存的进度/结果也挂在这条栏上：退出多选后任务还在壳里跑，栏缩成一行进度跟着，做完自己收起 */}
+      {(selectedItemIds.size > 0 || cachePrefetch.job) && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[9999] flex items-center gap-2 sm:gap-3 px-4 py-2.5 rounded-2xl bg-slate-950/95 border border-cyan-500/50 shadow-2xl shadow-cyan-500/25 backdrop-blur-xl text-xs animate-in slide-in-from-bottom-5 duration-200 flex-wrap justify-center max-w-[95vw]">
+        {selectedItemIds.size > 0 && (
+          <>
           
           {/* Selected Count Indicator */}
           <div className="flex items-center gap-2 pr-2 border-r border-white/10 font-bold text-white font-mono">
@@ -4985,6 +5221,16 @@ export default function LibraryView({
             <span>清零次数</span>
           </button>
 
+          {/* 批量加载本地缓存（仅桌面壳）：流索引 / trickplay 缩略图 */}
+          {CAN_PREFETCH_CACHE && (
+            <CachePrefetchButtons
+              job={cachePrefetch.job}
+              busy={!!cachePrefetch.job && !cachePrefetch.job.finished}
+              onStart={cachePrefetch.start}
+              onCancel={cachePrefetch.cancel}
+            />
+          )}
+
           {/* Batch Delete */}
           <button
             onClick={handleOpenBatchDeleteModal}
@@ -4999,10 +5245,17 @@ export default function LibraryView({
           <button
             onClick={handleClearSelection}
             className="p-1.5 rounded-xl hover:bg-white/10 text-gray-400 hover:text-white transition ml-1"
-            title="退出多选模式"
+            title="退出多选模式（Esc）"
           >
             <X size={15} />
           </button>
+          </>
+        )}
+
+        {/* 加载进度 / 结果（退出多选后只剩这一行） */}
+        {cachePrefetch.job && (
+          <CachePrefetchStatus job={cachePrefetch.job} onCancel={cachePrefetch.cancel} onDismiss={cachePrefetch.dismiss} />
+        )}
         </div>
       )}
 

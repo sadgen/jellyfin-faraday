@@ -17,6 +17,15 @@ const EMPTY = { indexIds: new Set(), trickplayIds: new Set() };
 let snapshot = EMPTY;
 const listeners = new Set();
 
+/**
+ * 条目是否落在选中的缓存状态里（多选取并集：勾「仅索引」+「都有」= 凡是有流索引的）
+ * @param {string[]} selected - CACHE_STATES 的 id 子集；空数组 = 不筛选
+ */
+export function matchesCacheFilter(cache, itemId, selected = []) {
+  if (!Array.isArray(selected) || selected.length === 0) return true;
+  return selected.includes(cacheStateOf(cache, itemId));
+}
+
 /** 按缓存状态筛选的选项；dot 与卡片上标记的颜色对应 */
 export const CACHE_STATES = [
   { id: 'none', label: '未缓存', title: '两套本地缓存里都没有的影片', dot: 'bg-gray-500' },

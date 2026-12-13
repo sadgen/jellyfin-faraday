@@ -18,8 +18,8 @@ import DeleteConfirmModal from './DeleteConfirmModal';
 import CardContextMenu from './CardContextMenu';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
 import CacheBadge from './CacheBadge';
-import { BADGE_FILTER_OPTIONS, matchesBadgeFilter } from '../utils/subtitleBadge';
-import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES } from '../utils/localCache';
+import { BADGE_FILTER_OPTIONS, matchesBadgeFilter, nextBadgeMode } from '../utils/subtitleBadge';
+import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES, matchesCacheFilter } from '../utils/localCache';
 import ServerSwitchMenu from './ServerSwitchMenu';
 import SeriesPage from './SeriesPage';
 import {
@@ -82,6 +82,18 @@ const PLAY_COUNT_OPTIONS = [
   { id: 'play_5_10', label: '5-10次', title: '播放 5 至 10 次' },
   { id: 'play_gte_10', label: '10+次', title: '播放 10 次以上' }
 ];
+
+// 标签筛选三态在筛选条按钮上的样子：不限=灰字原名，有=青色原名，非=琥珀色「非X」
+const BADGE_MODE_CLASS = {
+  yes: 'bg-slate-700 text-cyan-300 font-bold shadow',
+  no: 'bg-slate-700 text-amber-300 font-bold shadow'
+};
+const badgeFilterLabel = (opt, mode) => (mode === 'no' ? `非${opt.label}` : opt.label);
+function badgeFilterTitle(opt, mode) {
+  const state = mode === 'yes' ? `有：${opt.title}` : mode === 'no' ? `非：${opt.title} 以外` : opt.title;
+  const step = mode === 'yes' ? '再点：切到「非」' : mode === 'no' ? '再点：取消' : '点一下：有；再点：非；再点：取消';
+  return `${state}（${step}）`;
+}
 
 const SORT_OPTIONS = [
   { id: 'date_desc', label: '添加日期 (最新)' },
@@ -1732,14 +1744,24 @@ export default function LibraryView({
   }, [selectedViewId]);
   const [favoriteFilter, setFavoriteFilter] = useState('all');
   const [playCountFilter, setPlayCountFilter] = useState('all');
-  // 角标标签筛选：BADGE_FILTER_OPTIONS 的 key 数组，多选取交集（勾 L+C = 只看 LC）
-  const [badgeFilter, setBadgeFilter] = useState([]);
-  const toggleBadgeFilter = useCallback((key) => {
-    setBadgeFilter(prev => (prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]));
+  // 角标标签筛选（三态）：{ [key]: 'yes' | 'no' }，没写的 key = 不限；多个条件取交集（有 L + 有 C = 只看 LC）
+  const [badgeFilter, setBadgeFilter] = useState({});
+  const cycleBadgeFilter = useCallback((key) => {
+    setBadgeFilter(prev => {
+      const mode = nextBadgeMode(prev[key]);
+      const next = { ...prev };
+      if (mode) next[key] = mode;
+      else delete next[key];
+      return next;
+    });
   }, []);
+  const badgeFilterCount = Object.keys(badgeFilter).length;
   const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
-  // 按本地缓存状态筛选（桌面壳的两套缓存；非壳环境没有，筛选入口不出现）
-  const [cacheFilter, setCacheFilter] = useState('');
+  // 按本地缓存状态筛选（桌面壳的两套缓存；非壳环境没有，筛选入口不出现）：选中的状态，多选取并集
+  const [cacheFilter, setCacheFilter] = useState([]);
+  const toggleCacheFilter = useCallback((id) => {
+    setCacheFilter(prev => (prev.includes(id) ? prev.filter(s => s !== id) : [...prev, id]));
+  }, []);
   const localCache = useLocalCache();
   // 非壳环境一律 null：卡片不画标记
   const cacheStateFor = useCallback(
@@ -1878,9 +1900,9 @@ export default function LibraryView({
     (statusFilter || 'all') !== 'all' ||
     favoriteFilter !== 'all' ||
     playCountFilter !== 'all' ||
-    badgeFilter.length > 0 ||
+    badgeFilterCount > 0 ||
     showDuplicatesOnly ||
-    Boolean(cacheFilter);
+    cacheFilter.length > 0;
   
   // Secondary metadata state
   const [genresList, setGenresList] = useState([]);
@@ -2413,18 +2435,18 @@ export default function LibraryView({
       result = result.filter(it => (it.UserData?.PlayCount || 0) >= 10);
     }
 
-    // 4. 角标标签筛选（L / U / C / Raw / AV1，多选取交集）
-    if (badgeFilter.length > 0) {
+    // 4. 角标标签筛选（L / U / C / Raw / AV1 各自三态，多个条件取交集）
+    if (badgeFilterCount > 0) {
       result = result.filter(it => matchesBadgeFilter(it, badgeFilter));
     }
 
-    // 5. 按本地缓存状态筛选（桌面壳）
-    if (cacheFilter) {
-      result = result.filter(it => cacheStateOf(localCache, it.Id) === cacheFilter);
+    // 5. 按本地缓存状态筛选（桌面壳；多选取并集）
+    if (cacheFilter.length > 0) {
+      result = result.filter(it => matchesCacheFilter(localCache, it.Id, cacheFilter));
     }
 
     return result;
-  }, [statusFilter, favoriteFilter, playCountFilter, badgeFilter, cacheFilter, localCache]);
+  }, [statusFilter, favoriteFilter, playCountFilter, badgeFilter, badgeFilterCount, cacheFilter, localCache]);
 
   // Display items with Play Count and Status filter support
   const displayItems = useMemo(() => {
@@ -3630,13 +3652,13 @@ export default function LibraryView({
                       </div>
                     </div>
 
-                    {/* 标签筛选（角标 L/C/U/Raw/AV1） */}
+                    {/* 标签筛选（角标 L/C/U/Raw/AV1，三态：点一下 有 → 非 → 清除） */}
                     <div className="flex flex-col gap-1">
                       <span className="text-[9px] text-cyan-300 font-bold flex items-center justify-between">
-                        <span>标签（多选取交集）</span>
-                        {badgeFilter.length > 0 && (
+                        <span>标签（有 → 非 → 清除，多选交集）</span>
+                        {badgeFilterCount > 0 && (
                           <button
-                            onClick={() => setBadgeFilter([])}
+                            onClick={() => setBadgeFilter({})}
                             className="text-[9px] text-gray-400 hover:text-white font-normal"
                           >
                             清空
@@ -3645,19 +3667,21 @@ export default function LibraryView({
                       </span>
                       <div className="grid grid-cols-5 gap-1">
                         {BADGE_FILTER_OPTIONS.map(opt => {
-                          const active = badgeFilter.includes(opt.key);
+                          const mode = badgeFilter[opt.key];
                           return (
                             <button
                               key={opt.key}
-                              onClick={() => toggleBadgeFilter(opt.key)}
-                              title={opt.title}
+                              onClick={() => cycleBadgeFilter(opt.key)}
+                              title={badgeFilterTitle(opt, mode)}
                               className={`py-1 rounded-md text-[10px] text-center transition ${
-                                active
+                                mode === 'yes'
                                   ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-sm shadow-cyan-400/40'
-                                  : 'bg-slate-800 text-gray-300 hover:bg-slate-700 border border-white/10'
+                                  : mode === 'no'
+                                    ? 'bg-amber-400 text-slate-950 font-extrabold shadow-sm shadow-amber-400/40'
+                                    : 'bg-slate-800 text-gray-300 hover:bg-slate-700 border border-white/10'
                               }`}
                             >
-                              {opt.label}
+                              {badgeFilterLabel(opt, mode)}
                             </button>
                           );
                         })}
@@ -3682,18 +3706,28 @@ export default function LibraryView({
                       </button>
                     </div>
 
-                    {/* 按本地缓存状态筛选（桌面壳）；圆点颜色与卡片上的标记对应 */}
+                    {/* 按本地缓存状态筛选（桌面壳，可多选）；圆点颜色与卡片上的标记对应 */}
                     {HAS_CACHE_BRIDGE && (
                       <div className="flex flex-col gap-1">
-                        <span className="text-[9px] text-cyan-300 font-bold">本地缓存</span>
+                        <span className="text-[9px] text-cyan-300 font-bold flex items-center justify-between">
+                          <span>本地缓存（可多选）</span>
+                          {cacheFilter.length > 0 && (
+                            <button
+                              onClick={() => setCacheFilter([])}
+                              className="text-[9px] text-gray-400 hover:text-white font-normal"
+                            >
+                              清空
+                            </button>
+                          )}
+                        </span>
                         <div className="grid grid-cols-4 gap-1">
                           {CACHE_STATES.map(opt => {
-                            const active = cacheFilter === opt.id;
+                            const active = cacheFilter.includes(opt.id);
                             return (
                               <button
                                 key={opt.id}
-                                onClick={() => setCacheFilter(active ? '' : opt.id)}
-                                title={opt.title}
+                                onClick={() => toggleCacheFilter(opt.id)}
+                                title={`${opt.title}（可多选；再次点击取消）`}
                                 className={`py-1 rounded-md text-[10px] text-center transition flex items-center justify-center gap-1 ${
                                   active
                                     ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-sm shadow-cyan-400/40'
@@ -3811,28 +3845,26 @@ export default function LibraryView({
 
               <div className="h-3.5 w-px bg-white/10 mx-0.5 flex-shrink-0" />
 
-              {/* 角标标签筛选（多选取交集：L+C = 只看 LC） */}
+              {/* 角标标签筛选（三态：点一下 有 → 非 → 清除；多个标签取交集） */}
               <div className="flex items-center gap-0.5">
                 {BADGE_FILTER_OPTIONS.map(opt => {
-                  const active = badgeFilter.includes(opt.key);
+                  const mode = badgeFilter[opt.key];
                   return (
                     <button
                       key={opt.key}
-                      onClick={() => toggleBadgeFilter(opt.key)}
+                      onClick={() => cycleBadgeFilter(opt.key)}
                       className={`px-1.5 sm:px-2 py-1 rounded-lg transition flex-shrink-0 text-xs font-mono ${
-                        active
-                          ? 'bg-slate-700 text-cyan-300 font-bold shadow'
-                          : 'text-gray-400 hover:text-white'
+                        BADGE_MODE_CLASS[mode] || 'text-gray-400 hover:text-white'
                       }`}
-                      title={`${opt.title}${active ? '（再次点击取消）' : ''}`}
+                      title={badgeFilterTitle(opt, mode)}
                     >
-                      {opt.label}
+                      {badgeFilterLabel(opt, mode)}
                     </button>
                   );
                 })}
-                {badgeFilter.length > 0 && (
+                {badgeFilterCount > 0 && (
                   <button
-                    onClick={() => setBadgeFilter([])}
+                    onClick={() => setBadgeFilter({})}
                     className="px-1 py-1 rounded-lg text-gray-500 hover:text-white transition flex-shrink-0"
                     title="清空标签筛选"
                   >
@@ -3841,29 +3873,38 @@ export default function LibraryView({
                 )}
               </div>
 
-              {/* 按本地缓存状态筛选（桌面壳；非壳环境无此缓存，入口不出现）；圆点颜色与卡片上的标记对应 */}
+              {/* 按本地缓存状态筛选（桌面壳；非壳环境无此缓存，入口不出现；可多选）；圆点颜色与卡片上的标记对应 */}
               {HAS_CACHE_BRIDGE && (
                 <>
                   <div className="h-3.5 w-px bg-white/10 mx-0.5 flex-shrink-0" />
                   <div className="flex items-center gap-0.5">
                     {CACHE_STATES.map(opt => {
-                      const active = cacheFilter === opt.id;
+                      const active = cacheFilter.includes(opt.id);
                       return (
                         <button
                           key={opt.id}
-                          onClick={() => setCacheFilter(active ? '' : opt.id)}
+                          onClick={() => toggleCacheFilter(opt.id)}
                           className={`px-1.5 sm:px-2 py-1 rounded-lg transition flex-shrink-0 text-xs flex items-center gap-1 ${
                             active
                               ? 'bg-slate-700 text-white font-bold shadow'
                               : 'text-gray-400 hover:text-white'
                           }`}
-                          title={`${opt.title}${active ? '（再次点击取消）' : ''}`}
+                          title={`${opt.title}（可多选；再次点击取消）`}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${opt.dot}`} />
                           <span>{opt.label}</span>
                         </button>
                       );
                     })}
+                    {cacheFilter.length > 0 && (
+                      <button
+                        onClick={() => setCacheFilter([])}
+                        className="px-1 py-1 rounded-lg text-gray-500 hover:text-white transition flex-shrink-0"
+                        title="清空缓存筛选"
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
                   </div>
                 </>
               )}

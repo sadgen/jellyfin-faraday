@@ -69,7 +69,8 @@ export function getSubtitleBadge(item) {
 }
 
 // 标签筛选用的可选项：L / U / C / Raw / AV1(-a)，与角标同一套判定。
-// 多选=取交集（勾 L+C 即 LC），勾 Raw 表示「无 L/U/C」。
+// 每个标签三态：有（带该标签）/ 非（不带）/ 不限；多个标签之间取交集（有 L + 有 C = LC）。
+// 没有角标的条目对每个标签都算「非」：非 L + 非 U + 非 C = Raw 再加上没有角标的条目。
 export const BADGE_FILTER_OPTIONS = [
   { key: 'L', label: 'L', title: 'LTX 无码泄漏版' },
   { key: 'U', label: 'U', title: '破解/无码版 (-U/-UC)' },
@@ -92,13 +93,21 @@ export function getBadgeBits(item) {
   };
 }
 
+/** 点一下标签按钮轮到的下一态：不限 → 有 → 非 → 不限（undefined） */
+export function nextBadgeMode(mode) {
+  if (mode === undefined) return 'yes';
+  return mode === 'yes' ? 'no' : undefined;
+}
+
 /**
  * @param {object} item
- * @param {string[]} selected - BADGE_FILTER_OPTIONS 的 key 子集；空数组=不筛选
+ * @param {Record<string, 'yes'|'no'>} filter - 键 = BADGE_FILTER_OPTIONS 的 key；
+ *   'yes' = 有该标签，'no' = 没有该标签；没写的 key 不限，空对象 = 不筛选
  */
-export function matchesBadgeFilter(item, selected = []) {
-  if (!Array.isArray(selected) || selected.length === 0) return true;
-  const bits = getBadgeBits(item);
-  if (!bits) return false; // 非番号条目在标签筛选下一律不出现
-  return selected.every((k) => bits[k] === true);
+export function matchesBadgeFilter(item, filter = {}) {
+  const keys = Object.keys(filter || {});
+  if (keys.length === 0) return true;
+  // 非番号条目没有角标 = 每个标签都没有：「有 X」下一律不出现，「非 X」下照常留下
+  const bits = getBadgeBits(item) || {};
+  return keys.every((k) => (filter[k] === 'no' ? bits[k] !== true : bits[k] === true));
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getSubtitleBadge, matchesBadgeFilter, getBadgeBits } from '../subtitleBadge';
+import { getSubtitleBadge, matchesBadgeFilter, getBadgeBits, nextBadgeMode } from '../subtitleBadge';
 
 const mk = (name, extra = {}) => ({
   Name: name,
@@ -120,7 +120,7 @@ describe('av1 尾缀 -a（2026-11-18 批量转码产物标记）', () => {
   });
 });
 
-describe('标签筛选 matchesBadgeFilter（多选取交集）', () => {
+describe('标签筛选 matchesBadgeFilter（三态：有 / 非 / 不限，多选取交集）', () => {
   const av1 = { MediaStreams: [{ Type: 'Video', Codec: 'av1' }, { Type: 'Subtitle' }] };
   const items = {
     L: mk('ABC-123 (LTX)'),
@@ -135,42 +135,87 @@ describe('标签筛选 matchesBadgeFilter（多选取交集）', () => {
   const hit = (keys, sel) => matchesBadgeFilter(items[keys], sel);
 
   it('空选=不过滤', () => {
-    for (const k of Object.keys(items)) expect(hit(k, [])).toBe(true);
+    for (const k of Object.keys(items)) expect(hit(k, {})).toBe(true);
+    expect(matchesBadgeFilter(items.L)).toBe(true); // 不传同样是不筛选
   });
 
-  it('单选 L / U / C / Raw / AV1', () => {
-    expect(hit('L', ['L'])).toBe(true);
-    expect(hit('LC', ['L'])).toBe(true);
-    expect(hit('UC', ['L'])).toBe(false);
-    expect(hit('U', ['U'])).toBe(true);
-    expect(hit('C', ['C'])).toBe(true);
-    expect(hit('LCa', ['C'])).toBe(true);
-    expect(hit('L', ['C'])).toBe(false);
-    expect(hit('Raw', ['Raw'])).toBe(true);
-    expect(hit('C', ['Raw'])).toBe(false);
-    expect(hit('LCa', ['AV1'])).toBe(true);
-    expect(hit('L', ['AV1'])).toBe(false);
-    expect(hit('Rawa', ['AV1'])).toBe(true);
+  it('「有」单选 L / U / C / Raw / AV1', () => {
+    expect(hit('L', { L: 'yes' })).toBe(true);
+    expect(hit('LC', { L: 'yes' })).toBe(true);
+    expect(hit('UC', { L: 'yes' })).toBe(false);
+    expect(hit('U', { U: 'yes' })).toBe(true);
+    expect(hit('C', { C: 'yes' })).toBe(true);
+    expect(hit('LCa', { C: 'yes' })).toBe(true);
+    expect(hit('L', { C: 'yes' })).toBe(false);
+    expect(hit('Raw', { Raw: 'yes' })).toBe(true);
+    expect(hit('C', { Raw: 'yes' })).toBe(false);
+    expect(hit('LCa', { AV1: 'yes' })).toBe(true);
+    expect(hit('L', { AV1: 'yes' })).toBe(false);
+    expect(hit('Rawa', { AV1: 'yes' })).toBe(true);
   });
 
-  it('多选取交集：L+C 只剩 LC / LCa；Raw+C 为空', () => {
-    expect(hit('LC', ['L', 'C'])).toBe(true);
-    expect(hit('LCa', ['L', 'C'])).toBe(true);
-    expect(hit('L', ['L', 'C'])).toBe(false);
-    expect(hit('C', ['L', 'C'])).toBe(false);
-    expect(hit('LC', ['Raw', 'C'])).toBe(false);
-    expect(hit('LCa', ['L', 'C', 'AV1'])).toBe(true);
-    expect(hit('LC', ['L', 'C', 'AV1'])).toBe(false);
+  it('多个「有」取交集：L+C 只剩 LC / LCa；Raw+C 为空', () => {
+    expect(hit('LC', { L: 'yes', C: 'yes' })).toBe(true);
+    expect(hit('LCa', { L: 'yes', C: 'yes' })).toBe(true);
+    expect(hit('L', { L: 'yes', C: 'yes' })).toBe(false);
+    expect(hit('C', { L: 'yes', C: 'yes' })).toBe(false);
+    expect(hit('LC', { Raw: 'yes', C: 'yes' })).toBe(false);
+    expect(hit('LCa', { L: 'yes', C: 'yes', AV1: 'yes' })).toBe(true);
+    expect(hit('LC', { L: 'yes', C: 'yes', AV1: 'yes' })).toBe(false);
   });
 
-  it('非番号条目在标签筛选下一律不出现', () => {
-    expect(matchesBadgeFilter(mk('Inception 2010', { HasSubtitles: true }), ['C'])).toBe(false);
-    expect(matchesBadgeFilter(mk('Inception 2010'), ['Raw'])).toBe(false);
+  it('「非」单选：非 L / 非 C / 非 AV1', () => {
+    expect(hit('L', { L: 'no' })).toBe(false);
+    expect(hit('LC', { L: 'no' })).toBe(false);
+    expect(hit('LCa', { L: 'no' })).toBe(false);
+    for (const k of ['U', 'UC', 'C', 'Raw', 'Rawa']) expect(hit(k, { L: 'no' })).toBe(true);
+
+    expect(hit('LC', { C: 'no' })).toBe(false);
+    expect(hit('UC', { C: 'no' })).toBe(false);
+    expect(hit('LCa', { C: 'no' })).toBe(false);
+    for (const k of ['L', 'U', 'Raw']) expect(hit(k, { C: 'no' })).toBe(true);
+
+    for (const k of ['L', 'LC', 'U', 'UC', 'C', 'Raw']) expect(hit(k, { AV1: 'no' })).toBe(true);
+    expect(hit('LCa', { AV1: 'no' })).toBe(false);
+    expect(hit('Rawa', { AV1: 'no' })).toBe(false);
+  });
+
+  it('「有」「非」混用：非 L + 有 C = C / UC；非 L + 非 U + 非 C 与「有 Raw」等价', () => {
+    expect(hit('C', { L: 'no', C: 'yes' })).toBe(true);
+    expect(hit('UC', { L: 'no', C: 'yes' })).toBe(true);
+    expect(hit('LC', { L: 'no', C: 'yes' })).toBe(false);
+    expect(hit('L', { L: 'no', C: 'yes' })).toBe(false);
+    expect(hit('LCa', { L: 'no', C: 'yes', AV1: 'no' })).toBe(false);
+
+    for (const k of Object.keys(items)) {
+      expect(hit(k, { L: 'no', U: 'no', C: 'no' })).toBe(hit(k, { Raw: 'yes' }));
+    }
+    // 非 Raw = 有 L / U / C 之一
+    expect(hit('Raw', { Raw: 'no' })).toBe(false);
+    expect(hit('Rawa', { Raw: 'no' })).toBe(false);
+    for (const k of ['L', 'LC', 'U', 'UC', 'C', 'LCa']) expect(hit(k, { Raw: 'no' })).toBe(true);
+  });
+
+  it('非番号条目：「有」下一律不出现，「非」下照常留下（它不带任何标签）', () => {
+    const plain = mk('Inception 2010', { HasSubtitles: true });
+    expect(matchesBadgeFilter(plain, { C: 'yes' })).toBe(false);
+    expect(matchesBadgeFilter(plain, { Raw: 'yes' })).toBe(false);
+    expect(matchesBadgeFilter(mk('Inception 2010'), { Raw: 'yes' })).toBe(false);
+    expect(matchesBadgeFilter(plain, { L: 'no' })).toBe(true);
+    expect(matchesBadgeFilter(mk('Inception 2010'), { AV1: 'no' })).toBe(true);
   });
 
   it('getBadgeBits 与角标一致', () => {
     expect(getBadgeBits(items.LCa)).toEqual({ L: true, U: false, C: true, Raw: false, AV1: true });
     expect(getBadgeBits(items.UC)).toEqual({ L: false, U: true, C: true, Raw: false, AV1: false });
     expect(getBadgeBits(mk('Inception 2010'))).toBeNull();
+  });
+});
+
+describe('标签按钮轮换 nextBadgeMode：不限 → 有 → 非 → 不限', () => {
+  it('三态循环', () => {
+    expect(nextBadgeMode(undefined)).toBe('yes');
+    expect(nextBadgeMode('yes')).toBe('no');
+    expect(nextBadgeMode('no')).toBeUndefined();
   });
 });

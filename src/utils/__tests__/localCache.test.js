@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { syncLocalCache, subscribeLocalCache, getLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES } from '../localCache';
+import { syncLocalCache, subscribeLocalCache, getLocalCache, cacheStateOf, matchesCacheFilter, hasLocalCacheBridge, CACHE_STATES } from '../localCache';
 
 // 壳的 preload 在页面里暴露的桥；测试里用桩替换
 function installBridge(indexIds = [], trickplayIds = []) {
@@ -71,5 +71,22 @@ describe('本地缓存状态 localCache', () => {
 
   it('筛选项与状态一一对应', () => {
     expect(CACHE_STATES.map((s) => s.id).sort()).toEqual(['both', 'index', 'none', 'trickplay']);
+  });
+
+  it('按状态筛选可多选（取并集）；空选 = 不筛选', () => {
+    const cache = { indexIds: new Set(['both', 'index']), trickplayIds: new Set(['both', 'trickplay']) };
+    const ids = ['none', 'index', 'trickplay', 'both'];
+    const shown = (selected) => ids.filter((id) => matchesCacheFilter(cache, id, selected));
+
+    expect(shown([])).toEqual(ids);
+    expect(ids.filter((id) => matchesCacheFilter(cache, id))).toEqual(ids); // 不传同样是不筛选
+    // 只勾一个 = 原来的单选
+    expect(shown(['index'])).toEqual(['index']);
+    expect(shown(['none'])).toEqual(['none']);
+    // 勾「仅索引」+「都有」= 凡是有流索引的；勾「未缓存」+「仅缩略图」= 凡是没有流索引的
+    expect(shown(['index', 'both'])).toEqual(['index', 'both']);
+    expect(shown(['none', 'trickplay'])).toEqual(['none', 'trickplay']);
+    expect(shown(['none', 'index', 'trickplay', 'both'])).toEqual(ids);
+    expect(shown(['none', 'both'])).toEqual(['none', 'both']);
   });
 });

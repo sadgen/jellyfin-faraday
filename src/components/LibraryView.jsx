@@ -17,7 +17,9 @@ import MobileActionSheet from './MobileActionSheet';
 import DeleteConfirmModal from './DeleteConfirmModal';
 import CardContextMenu from './CardContextMenu';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
+import CacheBadge from './CacheBadge';
 import { BADGE_FILTER_OPTIONS, matchesBadgeFilter } from '../utils/subtitleBadge';
+import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES } from '../utils/localCache';
 import ServerSwitchMenu from './ServerSwitchMenu';
 import SeriesPage from './SeriesPage';
 import {
@@ -28,6 +30,9 @@ import {
   Users, Tag, Check, ChevronRight, ChevronDown,
   SlidersHorizontal, Info, RotateCcw, History, Zap, ShieldAlert, Sparkles, Wand2, Shuffle, Settings } from 'lucide-react';
 import { nativePlayerBridge, isNativePlayerAvailable } from '../utils/nativePlayerBridge';
+
+// 桌面壳（preload 在页面脚本之前就暴露了缓存桥）才有本地缓存筛选；浏览器/安卓里不出现
+const HAS_CACHE_BRIDGE = hasLocalCacheBridge();
 
 const SUB_TABS = [
   { id: 'items', label: '影片', icon: Film },
@@ -101,6 +106,7 @@ const SORT_OPTIONS = [
 const MediaCard = memo(function MediaCard({
   item,
   isDuplicate,
+  cacheState = null,
   viewLayout = 'poster',
   isSelected = false,
   isSelecting = false,
@@ -1232,6 +1238,7 @@ const MediaCard = memo(function MediaCard({
               <span>{playCount}</span>
             </div>
           )}
+          <CacheBadge state={cacheState} />
         </div>
 
         {/* Hover Action Buttons（收藏/详情/刷新/更多）——放海报顶部：底部已被
@@ -1351,6 +1358,7 @@ const MediaCard = memo(function MediaCard({
 const MediaListRow = memo(function MediaListRow({
   item,
   isDuplicate,
+  cacheState = null,
   isSelected = false,
   isSelecting = false,
   isMobileViewport = false,
@@ -1542,6 +1550,7 @@ const MediaListRow = memo(function MediaListRow({
                   损坏
                 </span>
               )}
+              <CacheBadge state={cacheState} compact />
             </div>
             <div className="text-[11px] text-gray-400 flex items-center gap-2 mt-0.5">
               <span>{item.ProductionYear || '未知年份'}</span>
@@ -1729,6 +1738,14 @@ export default function LibraryView({
     setBadgeFilter(prev => (prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]));
   }, []);
   const [showDuplicatesOnly, setShowDuplicatesOnly] = useState(false);
+  // 按本地缓存状态筛选（桌面壳的两套缓存；非壳环境没有，筛选入口不出现）
+  const [cacheFilter, setCacheFilter] = useState('');
+  const localCache = useLocalCache();
+  // 非壳环境一律 null：卡片不画标记
+  const cacheStateFor = useCallback(
+    (id) => (HAS_CACHE_BRIDGE ? cacheStateOf(localCache, id) : null),
+    [localCache]
+  );
   const [showMobileFilterMenu, setShowMobileFilterMenu] = useState(false);
   const mobileFilterBtnRef = useRef(null);
   const [mobileFilterMenuTop, setMobileFilterMenuTop] = useState(64);
@@ -1862,7 +1879,8 @@ export default function LibraryView({
     favoriteFilter !== 'all' ||
     playCountFilter !== 'all' ||
     badgeFilter.length > 0 ||
-    showDuplicatesOnly;
+    showDuplicatesOnly ||
+    Boolean(cacheFilter);
   
   // Secondary metadata state
   const [genresList, setGenresList] = useState([]);
@@ -2400,8 +2418,13 @@ export default function LibraryView({
       result = result.filter(it => matchesBadgeFilter(it, badgeFilter));
     }
 
+    // 5. 按本地缓存状态筛选（桌面壳）
+    if (cacheFilter) {
+      result = result.filter(it => cacheStateOf(localCache, it.Id) === cacheFilter);
+    }
+
     return result;
-  }, [statusFilter, favoriteFilter, playCountFilter, badgeFilter]);
+  }, [statusFilter, favoriteFilter, playCountFilter, badgeFilter, cacheFilter, localCache]);
 
   // Display items with Play Count and Status filter support
   const displayItems = useMemo(() => {
@@ -3658,6 +3681,33 @@ export default function LibraryView({
                         {showDuplicatesOnly ? `开启(${duplicateCount})` : '关闭'}
                       </button>
                     </div>
+
+                    {/* 按本地缓存状态筛选（桌面壳）；圆点颜色与卡片上的标记对应 */}
+                    {HAS_CACHE_BRIDGE && (
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[9px] text-cyan-300 font-bold">本地缓存</span>
+                        <div className="grid grid-cols-4 gap-1">
+                          {CACHE_STATES.map(opt => {
+                            const active = cacheFilter === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                onClick={() => setCacheFilter(active ? '' : opt.id)}
+                                title={opt.title}
+                                className={`py-1 rounded-md text-[10px] text-center transition flex items-center justify-center gap-1 ${
+                                  active
+                                    ? 'bg-cyan-400 text-slate-950 font-extrabold shadow-sm shadow-cyan-400/40'
+                                    : 'bg-slate-800 text-gray-300 hover:bg-slate-700 border border-white/10'
+                                }`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${opt.dot}`} />
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </>
               , document.body)}
@@ -3790,6 +3840,33 @@ export default function LibraryView({
                   </button>
                 )}
               </div>
+
+              {/* 按本地缓存状态筛选（桌面壳；非壳环境无此缓存，入口不出现）；圆点颜色与卡片上的标记对应 */}
+              {HAS_CACHE_BRIDGE && (
+                <>
+                  <div className="h-3.5 w-px bg-white/10 mx-0.5 flex-shrink-0" />
+                  <div className="flex items-center gap-0.5">
+                    {CACHE_STATES.map(opt => {
+                      const active = cacheFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() => setCacheFilter(active ? '' : opt.id)}
+                          className={`px-1.5 sm:px-2 py-1 rounded-lg transition flex-shrink-0 text-xs flex items-center gap-1 ${
+                            active
+                              ? 'bg-slate-700 text-white font-bold shadow'
+                              : 'text-gray-400 hover:text-white'
+                          }`}
+                          title={`${opt.title}${active ? '（再次点击取消）' : ''}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${opt.dot}`} />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -3897,6 +3974,7 @@ export default function LibraryView({
             renderEpisodeCard={(ep) => (
               <MediaCard
                 key={ep.Id}
+                cacheState={cacheStateFor(ep.Id)}
                 item={ep.IndexNumber ? { ...ep, Name: `第${ep.IndexNumber}集 ${ep.Name || ''}` } : ep}
                 viewLayout={viewLayout}
                 isMobileViewport={isMobileViewport}
@@ -4080,6 +4158,7 @@ export default function LibraryView({
                             <MediaListRow
                               key={file.Id}
                               item={file}
+                              cacheState={cacheStateFor(file.Id)}
                               isDuplicate={duplicateItemIds.has(file.Id)}
                               isSelected={selectedItemIds.has(file.Id)}
                               isSelecting={isSelecting}
@@ -4111,6 +4190,7 @@ export default function LibraryView({
                             <MediaCard
                               key={file.Id}
                               item={file}
+                              cacheState={cacheStateFor(file.Id)}
                               isDuplicate={duplicateItemIds.has(file.Id)}
                               viewLayout={viewLayout}
                               isSelected={selectedItemIds.has(file.Id)}
@@ -4422,9 +4502,10 @@ export default function LibraryView({
                           className="relative w-full h-full object-cover group-hover:scale-105 transition"
                         />
                       )}
-                      {/* JAV 字幕/版本角标 */}
-                      <div className="absolute top-1.5 left-1.5 z-10 pointer-events-none">
+                      {/* JAV 字幕/版本角标 / 本地缓存标记（桌面壳） */}
+                      <div className="absolute top-1.5 left-1.5 z-10 pointer-events-none flex flex-wrap items-center gap-1">
                         <SubtitleBadgeChip item={item} />
+                        <CacheBadge state={cacheStateFor(item.Id)} />
                       </div>
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                         <div className="w-10 h-10 rounded-full bg-cyan-500/90 flex items-center justify-center text-white shadow-xl">
@@ -4745,6 +4826,7 @@ export default function LibraryView({
                   <MediaListRow
                     key={item.Id}
                     item={item}
+                    cacheState={cacheStateFor(item.Id)}
                     isDuplicate={duplicateItemIds.has(item.Id)}
                     isSelected={selectedItemIds.has(item.Id)}
                     isSelecting={isSelecting}
@@ -4777,6 +4859,7 @@ export default function LibraryView({
                   <MediaCard
                     key={item.Id}
                     item={item}
+                    cacheState={cacheStateFor(item.Id)}
                     isDuplicate={duplicateItemIds.has(item.Id)}
                     viewLayout={viewLayout}
                     isSelected={selectedItemIds.has(item.Id)}

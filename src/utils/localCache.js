@@ -1,16 +1,20 @@
 import { useEffect, useSyncExternalStore } from 'react';
 
 /**
- * 桌面壳（desktop-faraday v0.5+）本地缓存状态：流索引缓存与图片缓存里各有哪些条目。
+ * 壳（桌面 desktop-faraday v0.5+ / 安卓壳）本地缓存状态：流索引缓存与图片缓存里各有哪些条目。
  *
- * 壳的 preload 暴露 window.desktopFaradayCache.snapshot() → { indexIds, trickplayIds }；
- * 缓存有增删时壳派发 faraday:cache-changed。这里收成一个外部 store，媒体库订阅一次、
+ * 壳暴露 window.desktopFaradayCache.snapshot() → { indexIds, trickplayIds }（桌面在 preload、
+ * 安卓在文档起始注入的缓存桥里）；缓存有增删时壳派发 faraday:cache-changed。这里收成一个外部 store，媒体库订阅一次、
  * 把算出来的状态作为 prop 传给 memo 化的卡片——缓存变化时不让整墙卡片重渲染。
  *
  * 图片这边只看 trickplay 缩略图，不看海报：海报一显示卡片就进缓存，拿它当「图片已缓存」
  * 这一格见到就亮，按状态筛选还会边滚边自己变空；缩略图要到悬停 / 拖进度 / 播放才进来。
  *
- * 非壳环境（局域网浏览器/安卓 WebView）没有这个桥：没有标记也没有筛选。
+ * 非壳环境（局域网浏览器）没有这个桥：没有标记也没有筛选。
+ *
+ * 管理操作（看占用/清空/清最旧）desktop 走应用菜单；安卓壳没有菜单，同一个桥对象上
+ * 多挂一层操作面（stats/clearIndex/clearImage/pruneOldest/refresh），由设置面板的
+ * LocalCachePanel 调用，下面两个格式化函数是给它拼回执用的。
  */
 
 const EMPTY = { indexIds: new Set(), trickplayIds: new Set() };
@@ -106,6 +110,22 @@ export function subscribeCachePrefetch(listener) {
   window.addEventListener('faraday:cache-prefetch', handler);
   return () => window.removeEventListener('faraday:cache-prefetch', handler);
 }
+/**
+ * 壳的桥是否带管理操作面（安卓壳：stats/clearIndex/clearImage/pruneOldest）。
+ * 不能用 stats() 当判据——桌面壳 v0.6 的桥也有 stats（给批量加载估容量），
+ * 但它没有 clearIndex/pruneOldest，缓存管理走应用菜单。以清除类方法为准。
+ */
+export const hasLocalCacheManage = () => {
+  if (typeof window === 'undefined') return false;
+  const bridge = window.desktopFaradayCache;
+  return (
+    Boolean(bridge) &&
+    typeof bridge.stats === 'function' &&
+    typeof bridge.clearIndex === 'function' &&
+    typeof bridge.pruneOldest === 'function'
+  );
+};
+
 
 /** 条目的缓存状态：'none' | 'index' | 'trickplay' | 'both' */
 export function cacheStateOf(cache, itemId) {
@@ -116,6 +136,30 @@ export function cacheStateOf(cache, itemId) {
   if (index) return 'index';
   if (trickplay) return 'trickplay';
   return 'none';
+}
+
+/** 字节数 → 人读（缓存面板用：MB 一位小数、GB 两位） */
+export function formatCacheBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 MB';
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 缓存操作结果 → 一句话回执。
+ * @param {string} kind - 'clearIndex' | 'clearImage' | 'prune'
+ * @param {object} result - 原生返回：{ items, freedBytes } 或 prune 的 { index: {…}, image: {…} }
+ * @param {number} [fraction] - prune 的比例（0.3 → 「30%」）
+ */
+export function describeCacheAction(kind, result, fraction) {
+  const r = result || {};
+  if (kind === 'clearIndex') return `已清空流索引：${r.items ?? 0} 项 / ${formatCacheBytes(r.freedBytes)}`;
+  if (kind === 'clearImage') return `已清空图片：${formatCacheBytes(r.freedBytes)}`;
+  const parts = [];
+  if (r.index) parts.push(`流索引 ${r.index.items ?? 0} 项`);
+  if (r.image) parts.push(`图片 ${r.image.items ?? 0} 项`);
+  return `已清理最旧 ${Math.round((fraction ?? 0) * 100)}%：${parts.join(' · ')}`;
 }
 
 export function useLocalCache() {

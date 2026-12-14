@@ -4,6 +4,8 @@ import { clearLibraryCache } from '../utils/mediaCache';
 import { getSavedAccounts, removeAccount } from '../utils/accountStore';
 import { SEEK_SPEED_OPTIONS, getStoredSeekSpeed, setStoredSeekSpeed } from '../utils/seekSettings';
 import { getAutoTrickplayEnabled, setAutoTrickplayEnabled } from '../utils/trickplaySettings';
+import { hasLocalCacheManage } from '../utils/localCache';
+import LocalCachePanel from './LocalCachePanel';
 import {
   Settings, Server, User, LogOut, RefreshCw, ShieldCheck, X, HardDrive, Clock,
   FastForward, Images, Users as UsersIcon, ArrowLeftRight, Trash2, BarChart3, Check
@@ -127,6 +129,9 @@ export default function SettingsModal({
             </button>
           )}
         </div>
+
+        {/* 安卓壳的本机缓存管理（流索引 / 图片：占用、清空、清最旧）；非壳环境不出现 */}
+        {hasLocalCacheManage() && <LocalCachePanel />}
 
         {/* 多账号管理（P14） */}
         {accounts.length > 0 && (

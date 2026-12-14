@@ -19,7 +19,7 @@ import CardContextMenu from './CardContextMenu';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
 import CacheBadge from './CacheBadge';
 import { BADGE_FILTER_OPTIONS, matchesBadgeFilter, nextBadgeMode } from '../utils/subtitleBadge';
-import { useLocalCache, cacheStateOf, hasLocalCacheBridge, CACHE_STATES, matchesCacheFilter, canPrefetchCache } from '../utils/localCache';
+import { useLocalCache, cacheStateOf, hasLocalCacheBridge, hasLocalCacheManage, CACHE_STATES, matchesCacheFilter, canPrefetchCache } from '../utils/localCache';
 import { rangeSelection, applyRangeSelection, rectIntersects } from '../utils/selection';
 import { armLongPress } from '../utils/longPress';
 import ServerSwitchMenu from './ServerSwitchMenu';
@@ -32,13 +32,15 @@ import {
   ArrowUpDown, X, RefreshCw, Layers, LayoutGrid,
   Grid, List, MoreVertical, Calendar,
   Users, Tag, Check, ChevronRight, ChevronDown,
-  SlidersHorizontal, Info, RotateCcw, History, Zap, ShieldAlert, Sparkles, Wand2, Shuffle, Settings } from 'lucide-react';
+  SlidersHorizontal, Info, RotateCcw, History, Zap, ShieldAlert, Sparkles, Wand2, Shuffle, Settings, Database } from 'lucide-react';
 import { nativePlayerBridge, isNativePlayerAvailable } from '../utils/nativePlayerBridge';
 
 // 桌面壳（preload 在页面脚本之前就暴露了缓存桥）才有本地缓存筛选；浏览器/安卓里不出现
 const HAS_CACHE_BRIDGE = hasLocalCacheBridge();
 // 多选底栏的「加载索引缓存 / 加载缩略图缓存」：要壳带批量加载通道（旧壳只有快照）
 const CAN_PREFETCH_CACHE = canPrefetchCache();
+// 安卓壳的桥带管理操作面（看占用/清空/清最旧）；桌面壳的缓存管理在应用菜单里，不显示这个入口
+const HAS_CACHE_MANAGE = hasLocalCacheManage();
 
 // 多选态下可以鼠标框选的页签（演职员页签有自己的一套演员框选，不在此列）
 const MARQUEE_TABS = ['items', 'duplicates', 'health', 'folder'];
@@ -3071,6 +3073,17 @@ export default function LibraryView({
                 title="设置（含观影统计）"
               >
                 <Settings size={13} />
+              </button>
+            )}
+
+            {/* 本地缓存管理（安卓壳）：设置里那块面板的快捷入口——清空索引/图片、清最旧 */}
+            {HAS_CACHE_MANAGE && onOpenSettings && (
+              <button
+                onClick={onOpenSettings}
+                className="p-1.5 sm:p-2 rounded-xl bg-black/40 hover:bg-white/10 border border-white/10 text-gray-300 hover:text-fuchsia-300 transition"
+                title="本地缓存管理（流索引 / 图片：看占用、清空、清最旧）"
+              >
+                <Database size={13} />
               </button>
             )}
 

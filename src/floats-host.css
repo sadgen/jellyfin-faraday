@@ -1,0 +1,8 @@
+/* 壳级浮层页（floats.html）：页体透明，只有浮窗本身有内容/
+ * 背景；透明 BrowserWindow 才能透出下面的影视页或画廊。
+ * 类名由 floats.jsx 在渲染前加到 <html>，普通网页版不会命中。 */
+html.faraday-float-host,
+html.faraday-float-host body,
+html.faraday-float-host #root {
+  background: transparent !important;
+}

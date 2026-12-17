@@ -1,6 +1,10 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pkg from './package.json' with { type: 'json' };
+
+const projectRoot = fileURLToPath(new URL('.', import.meta.url));
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -18,6 +22,16 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    // 多入口：主页面 index.html；floats.html 供桌面壳的壳级浮层窗口加载
+    // （普通网页版不会打开它，仅共享同一份构建产物与组件代码）
+    build: {
+      rollupOptions: {
+        input: {
+          main: resolve(projectRoot, 'index.html'),
+          floats: resolve(projectRoot, 'floats.html')
+        }
+      }
+    },
     define: {
       __APP_VERSION__: JSON.stringify(pkg.version),
       // 每次构建唯一的构建号（YYYYMMDDHHMMSS）：线上排障时在控制台读

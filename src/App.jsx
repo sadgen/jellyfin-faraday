@@ -24,6 +24,7 @@ import ItemDetailModal from './components/ItemDetailModal';
 import StatsModal from './components/StatsModal';
 import ErrorBoundary from './components/ErrorBoundary';
 import { isNativePlayerAvailable } from './utils/nativePlayerBridge';
+import { getFloatHost } from './utils/floatHost';
 import {
   toggleLinkMembership,
   relayRelativeSeek,
@@ -35,6 +36,8 @@ const STORAGE_KEY_VIEW = 'jf_last_selected_view';
 const STORAGE_KEY_SORT = 'jf_faraday_sort_method';
 
 export default function App() {
+  // 浮窗宿主桥（可选）：桌面壳把浮窗托管到壳级浮层；普通浏览器/安卓壳没有 → null，行为不变
+  const floatHost = useMemo(() => getFloatHost(), []);
   const [isAuthenticated, setIsAuthenticated] = useState(jellyfin.auth.isConfigured);
   
   // Media items & libraries
@@ -1263,6 +1266,80 @@ export default function App() {
     ));
   }, []);
 
+  // ==================== 浮窗宿主桥（壳级浮层，可选） ====================
+  // 宿主存在时浮窗由壳层（如 desktop-faraday 的透明浮层窗口）渲染：本页只做状态控制方，
+  // 发布快照并接收浮层回传的交互事件；没有宿主时下面渲染条件成立，原样走页面内 DOM 浮窗。
+  const floatHostHandlersRef = useRef(null);
+  floatHostHandlersRef.current = {
+    'main.closeWindow': (a) => handleCloseFloatingWindow(a[0]),
+    'main.skipWindow': (a) => handleSkipFloatingWindow(a[0]),
+    'main.expandWindow': (a) => setModalPlayingItem(a[0] || null),
+    'main.maximizeWindow': (a) => handleMaximizeFloatingWindow(a[0], a[1]),
+    'main.exclusiveWindow': (a) => handleExclusiveFloatingWindow(a[0]),
+    'main.cropChangeWindow': (a) => handleCropChangeWindow(a[0], a[1]),
+    'main.bringToFront': (a) => handleBringFloatingToFront(a[0]),
+    'main.updateItem': (a) => handleUpdateItem(a[0]),
+    'main.deleteItem': (a) => handleDeleteItem(a[0]),
+    'main.switchItem': (a) => handleSwitchWindowItem(a[0], a[1]),
+    'main.syncSeek': (a) => handleSyncSeek(a[0], a[1], a[2]),
+    'main.syncPlay': (a) => handleSyncPlay(a[0], a[1]),
+    'main.syncToggle': (a) => handleSyncToggle(a[0]),
+    'main.syncPosition': (a) => handleSyncPosition(a[0], a[1]),
+    'mini.closeWindow': (a) => handleCloseMiniWindowById(a[0]),
+    'mini.skipWindow': (a) => handleCloseMiniWindowById(a[0]),
+    'mini.expandWindow': (a) => setModalPlayingItem(a[0] || null),
+    'mini.updateItem': (a) => handleUpdateItem(a[0]),
+    'mini.deleteItem': (a) => handleDeleteItem(a[0]),
+    'mini.playingChange': (a) => handleMiniPlayingChange(a[0], a[1])
+  };
+
+  useEffect(() => {
+    if (!floatHost) return;
+    try {
+      floatHost.publish({
+        mainWindows: floatingWindows,
+        miniWindows,
+        frontWindowId: frontFloatingId,
+        syncedIds: syncState?.ids || null,
+        syncSeekCommands: syncState?.seekCmds || null,
+        syncPlayCommands: syncState?.playCmds || null
+      });
+    } catch (err) {
+      console.warn('[faraday] float host publish failed:', err);
+    }
+  }, [floatHost, floatingWindows, miniWindows, frontFloatingId, syncState]);
+
+  useEffect(() => {
+    if (!floatHost) return undefined;
+    // 页面卸载/重载时清空浮层（防止旧快照残留）
+    return () => {
+      try {
+        floatHost.publish({
+          mainWindows: [],
+          miniWindows: [],
+          frontWindowId: null,
+          syncedIds: null,
+          syncSeekCommands: null,
+          syncPlayCommands: null
+        });
+      } catch { /* ignore */ }
+    };
+  }, [floatHost]);
+
+  useEffect(() => {
+    if (!floatHost) return undefined;
+    return floatHost.onEvent((msg) => {
+      if (!msg || typeof msg.kind !== 'string') return;
+      const handler = floatHostHandlersRef.current?.[msg.kind];
+      if (!handler) return;
+      try {
+        handler(Array.isArray(msg.args) ? msg.args : []);
+      } catch (err) {
+        console.warn('[faraday] float host event failed:', msg.kind, err);
+      }
+    });
+  }, [floatHost]);
+
   const handleLogout = async () => {
     // 递增请求序号使所有在途 fetch 响应失效（登出后不再写入状态/缓存）
     fetchRequestIdRef.current++;
@@ -1370,45 +1447,50 @@ export default function App() {
           />
         </div>
 
-        {/* Floating 3-Window PIP Preview System */}
-        <FloatingWindowsContainer
-          windows={floatingWindows}
-          frontWindowId={frontFloatingId}
-          onCloseWindow={handleCloseFloatingWindow}
-          onSkipWindow={handleSkipFloatingWindow}
-          onExpandWindow={(item) => setModalPlayingItem(item)}
-          onMaximizeWindow={handleMaximizeFloatingWindow}
-          onExclusiveWindow={handleExclusiveFloatingWindow}
-          onCropChangeWindow={handleCropChangeWindow}
-          onBringToFront={handleBringFloatingToFront}
-          onUpdateItem={handleUpdateItem}
-          onDeleteItem={handleDeleteItem}
-          onSwitchItem={handleSwitchWindowItem}
-          syncedIds={syncState?.ids || null}
-          syncSeekCommands={syncState?.seekCmds || null}
-          syncPlayCommands={syncState?.playCmds || null}
-          onSyncSeek={handleSyncSeek}
-          onSyncPlay={handleSyncPlay}
-          onSyncToggle={handleSyncToggle}
-          onSyncPosition={handleSyncPosition}
-        />
+        {/* 浮窗：宿主存在时由壳级浮层窗口渲染（见 src/floats.jsx）；否则页面内 DOM 渲染 */}
+        {!floatHost && (
+          <>
+            {/* Floating 3-Window PIP Preview System */}
+            <FloatingWindowsContainer
+              windows={floatingWindows}
+              frontWindowId={frontFloatingId}
+              onCloseWindow={handleCloseFloatingWindow}
+              onSkipWindow={handleSkipFloatingWindow}
+              onExpandWindow={(item) => setModalPlayingItem(item)}
+              onMaximizeWindow={handleMaximizeFloatingWindow}
+              onExclusiveWindow={handleExclusiveFloatingWindow}
+              onCropChangeWindow={handleCropChangeWindow}
+              onBringToFront={handleBringFloatingToFront}
+              onUpdateItem={handleUpdateItem}
+              onDeleteItem={handleDeleteItem}
+              onSwitchItem={handleSwitchWindowItem}
+              syncedIds={syncState?.ids || null}
+              syncSeekCommands={syncState?.seekCmds || null}
+              syncPlayCommands={syncState?.playCmds || null}
+              onSyncSeek={handleSyncSeek}
+              onSyncPlay={handleSyncPlay}
+              onSyncToggle={handleSyncToggle}
+              onSyncPosition={handleSyncPosition}
+            />
 
-        {/* 海报卡迷你浮窗（媒体库卡片播放按钮；独立于常规三窗系统） */}
-        <FloatingWindowsContainer
-          windows={miniWindows}
-          frontWindowId={null}
-          onCloseWindow={handleCloseMiniWindowById}
-          onSkipWindow={handleCloseMiniWindowById}
-          onExpandWindow={(item) => setModalPlayingItem(item)}
-          onMaximizeWindow={() => {}}
-          onExclusiveWindow={() => {}}
-          onCropChangeWindow={() => {}}
-          onBringToFront={() => {}}
-          onUpdateItem={handleUpdateItem}
-          onDeleteItem={handleDeleteItem}
-          onSwitchItem={() => {}}
-          onPlayingChange={handleMiniPlayingChange}
-        />
+            {/* 海报卡迷你浮窗（媒体库卡片播放按钮；独立于常规三窗系统） */}
+            <FloatingWindowsContainer
+              windows={miniWindows}
+              frontWindowId={null}
+              onCloseWindow={handleCloseMiniWindowById}
+              onSkipWindow={handleCloseMiniWindowById}
+              onExpandWindow={(item) => setModalPlayingItem(item)}
+              onMaximizeWindow={() => {}}
+              onExclusiveWindow={() => {}}
+              onCropChangeWindow={() => {}}
+              onBringToFront={() => {}}
+              onUpdateItem={handleUpdateItem}
+              onDeleteItem={handleDeleteItem}
+              onSwitchItem={() => {}}
+              onPlayingChange={handleMiniPlayingChange}
+            />
+          </>
+        )}
 
 
         {/* Full-Screen Theater Video Player Modal */}

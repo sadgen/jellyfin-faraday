@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { getPlaybackDefaults, setPlaybackDefaults, QUALITY_OPTIONS, SPEED_PRESETS } from '../playbackDefaults';
+import {
+  getPlaybackDefaults,
+  setPlaybackDefaults,
+  normalizeGyroSweepDeg,
+  QUALITY_OPTIONS,
+  SPEED_PRESETS
+} from '../playbackDefaults';
 
 describe('playbackDefaults preferences', () => {
   beforeEach(() => {
@@ -54,5 +60,25 @@ describe('playbackDefaults preferences', () => {
     expect(QUALITY_OPTIONS.length).toBeGreaterThanOrEqual(4);
     expect(SPEED_PRESETS).toContain(1.0);
     expect(SPEED_PRESETS).toContain(1.5);
+  });
+
+  it('treats gyroSweepDeg=0 as off (does not fall back to 90)', () => {
+    expect(getPlaybackDefaults().gyroSweepDeg).toBe(90);
+
+    setPlaybackDefaults({ gyroSweepDeg: 0 });
+    expect(getPlaybackDefaults().gyroSweepDeg).toBe(0);
+
+    setPlaybackDefaults({ gyroSweepDeg: 180 });
+    expect(getPlaybackDefaults().gyroSweepDeg).toBe(180);
+    setPlaybackDefaults({ gyroSweepDeg: 30 });
+    expect(getPlaybackDefaults().gyroSweepDeg).toBe(30);
+
+    // 0 is valid; only missing/blank/NaN falls back to 90
+    expect(normalizeGyroSweepDeg(0)).toBe(0);
+    expect(normalizeGyroSweepDeg('0')).toBe(0);
+    expect(normalizeGyroSweepDeg(undefined)).toBe(90);
+    expect(normalizeGyroSweepDeg(null)).toBe(90);
+    expect(normalizeGyroSweepDeg('')).toBe(90);
+    expect(normalizeGyroSweepDeg('oops')).toBe(90);
   });
 });

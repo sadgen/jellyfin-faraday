@@ -12,7 +12,8 @@ import { getDefaultSubtitle } from '../utils/subtitleDefaults';
 import { useViewport } from '../hooks/useViewport';
 import { SEEK_SPEED_OPTIONS, getStoredSeekSpeed, setStoredSeekSpeed, getSeekStepSeconds } from '../utils/seekSettings';
 import { createSeekLock } from '../utils/seekLock';
-import { getPlaybackDefaults } from '../utils/playbackDefaults';
+import { getPlaybackDefaults, normalizeGyroSweepDeg } from '../utils/playbackDefaults';
+import { gyroPanPercentDelta } from '../utils/gyroMath';
 import { QUALITY_OPTIONS, PLAYBACK_SPEED_OPTIONS } from '../utils/qualityPresets';
 import TrickplayScrubberThumbnail from './TrickplayScrubberThumbnail';
 import SubtitleBadgeChip from './SubtitleBadgeChip';
@@ -60,6 +61,14 @@ function deviceHeadingRad(e) {
     .multiply(_qScreen.setFromAxisAngle(Z_AXIS, -THREE.MathUtils.degToRad(window.screen?.orientation?.angle ?? window.orientation ?? 0)));
   _fwd.set(0, 0, -1).applyQuaternion(_quat);
   return Math.atan2(_fwd.x, _fwd.z);
+}
+
+// 与 App 侧 phoneAutoCrop 同口径：窄屏或触屏横屏手机（横屏 innerWidth 常 > 768 但 < 1200）
+function isPhoneLikeViewport() {
+  return typeof window !== 'undefined' && (
+    window.innerWidth < 768 ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1 && window.innerWidth < 1200)
+  );
 }
 
 export default function FloatingVideoWindow({
@@ -439,20 +448,24 @@ export default function FloatingVideoWindow({
   const playbackDefaultsRef = useRef(playbackDefaults);
   playbackDefaultsRef.current = playbackDefaults;
 
-  // 手机 + 取中铺满：陀螺仪水平转动在整幅三屏拼接画面上左右平移（全景效果）。
-  // 零点 = 开启瞬间的朝向（显示中屏）；转动 180° ≈ 扫完整幅画面；传感器不可用时静止在中屏
+  // 手机/触屏 + 取中铺满：陀螺仪水平转动在整幅三屏拼接画面上左右平移（全景效果）。
+  // 零点 = 开启瞬间的朝向（显示中屏）；sweepDeg = 转多少度扫完整幅（越小越灵敏）；
+  // 0 = 关闭：不注册监听，回落到纯手动平移。
   const gyroHeadingRef = useRef(null);
+  const gyroSweep = normalizeGyroSweepDeg(playbackDefaults.gyroSweepDeg);
   useEffect(() => {
-    if (!cropThird || !cropFill || window.innerWidth >= 768) {
+    if (!cropThird || !cropFill || !isPhoneLikeViewport()) {
       gyroHeadingRef.current = null;
       return;
     }
-    if ((playbackDefaultsRef.current.gyroSweepDeg || 90) <= 0) {
+    if (gyroSweep <= 0) {
       gyroHeadingRef.current = null;
       return;
     }
     const handleDeviceOrientation = (e) => {
       if (e.alpha === null || e.beta === null || e.gamma === null) return;
+      const sweepNow = normalizeGyroSweepDeg(playbackDefaultsRef.current.gyroSweepDeg);
+      if (sweepNow <= 0) return;
       const heading = deviceHeadingRad(e);
       if (gyroHeadingRef.current === null) {
         gyroHeadingRef.current = heading;
@@ -465,13 +478,12 @@ export default function FloatingVideoWindow({
       if (Math.abs(d) < 0.012) return;
       gyroHeadingRef.current += d * 0.15;
       const applied = d * 0.15;
-      const sweepRad = Math.PI / 180 * (playbackDefaultsRef.current.gyroSweepDeg || 90);
-      cropPanRef.current = Math.max(0, Math.min(100, cropPanRef.current - applied * (100 / sweepRad)));
+      cropPanRef.current = Math.max(0, Math.min(100, cropPanRef.current - gyroPanPercentDelta(applied, sweepNow)));
       if (videoRef.current) videoRef.current.style.objectPosition = `${cropPanRef.current}% 50%`;
     };
     window.addEventListener('deviceorientation', handleDeviceOrientation, true);
     return () => window.removeEventListener('deviceorientation', handleDeviceOrientation, true);
-  }, [cropThird, cropFill, playbackDefaults.gyroSweepDeg]);
+  }, [cropThird, cropFill, gyroSweep]);
 
   useEffect(() => {
     const handleDefaultsChanged = (e) => {
@@ -1049,9 +1061,7 @@ export default function FloatingVideoWindow({
   const autoCropAppliedRef = useRef(false);
   useEffect(() => {
     if (autoCropAppliedRef.current || isMaximized || !windowData.autoCrop) return;
-    const phone = window.innerWidth < 768 ||
-      (navigator.maxTouchPoints > 1 && window.innerWidth < 1200);
-    if (!phone) return;
+    if (!isPhoneLikeViewport()) return;
     autoCropAppliedRef.current = true;
     preCropLayoutRef.current = layout;
     setCropThird(true);
@@ -1907,7 +1917,8 @@ export default function FloatingVideoWindow({
             isActive={isVrActive}
             onClose={() => { vrUserDisabledRef.current = true; setIsVrActive(false); }}
             initialMode={detectedVrMode}
-            gyroActive={(isVrActive || cropThird) && (playbackDefaults.gyroSweepDeg || 90) > 0}
+            gyroActive={(isVrActive || cropThird) && gyroSweep > 0}
+            gyroSweepDeg={playbackDefaults.gyroSweepDeg}
             recenterSignal={vrRecenterTick}
           />
         )}
@@ -2450,6 +2461,10 @@ export default function FloatingVideoWindow({
                               nativePlayerBridge.enterVr();
                               setShowMoreMenu(false);
                               return;
+                            }
+                            if (!isVrActive && typeof DeviceOrientationEvent !== 'undefined' &&
+                                typeof DeviceOrientationEvent.requestPermission === 'function') {
+                              DeviceOrientationEvent.requestPermission().catch(() => {});
                             }
                             setIsVrActive(prev => {
                               if (prev) vrUserDisabledRef.current = true;

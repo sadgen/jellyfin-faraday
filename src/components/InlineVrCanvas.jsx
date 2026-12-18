@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { Glasses, X } from 'lucide-react';
+import { normalizeGyroSweepDeg } from '../utils/playbackDefaults';
+import { gyroSensitivityFactor, scaleQuaternionAngle } from '../utils/gyroMath';
 
 export const VR_MODES = [
   { id: '180_3d_sbs', label: '180° 3D (左右 SBS)' },
@@ -42,6 +44,7 @@ export default function InlineVrCanvas({
   onClose,
   initialMode = '180_3d_sbs',
   gyroActive = false,
+  gyroSweepDeg = 90,
   recenterSignal = 0
 }) {
   const containerRef = useRef(null);
@@ -68,12 +71,40 @@ export default function InlineVrCanvas({
   const [_fov, setFov] = useState(100);
   const [swapEyes, setSwapEyes] = useState(false);
 
-  // 陀螺仪（四元数模式）：gyroQuat = 当前设备朝向，recenterQuat = 零点校准偏置。
-  // 渲染循环取 camera.quaternion = recenter × gyro；拖拽拖动 recenter 实现手动转向。
+  // 设备朝向 → 生效的相机朝向：相对零点旋转角按灵敏度倍率缩放。
+  // factor=1（高/90°）直接返回原设备朝向（零开销，与原行为完全一致）。
+  const computeEffectiveGyroQuat = (deviceQ, factor) => {
+    const out = effectiveGyroQuatRef.current;
+    const zeroQ = gyroZeroQuatRef.current;
+    if (!deviceQ || !zeroQ || Math.abs(factor - 1) < 1e-4 || factor <= 0) {
+      return out.copy(deviceQ);
+    }
+    relGyroQuatRef.current.copy(zeroQ).invert().multiply(deviceQ);
+    scaleQuaternionAngle(relGyroQuatRef.current, factor, scaledGyroQuatRef.current);
+    return out.copy(zeroQ).multiply(scaledGyroQuatRef.current);
+  };
+
+  // 陀螺仪（四元数模式）：gyroQuat = 当前设备朝向，gyroZeroQuat = 零点校准瞬间的设备朝向，
+  // recenterQuat = 零点校准偏置。渲染循环取 camera.quaternion = recenter × effectiveGyro，
+  // 其中 effectiveGyro 把「相对零点的旋转角」按灵敏度倍率缩放（gyroSweepDeg=0 视为关闭）。
+  // 拖拽拖动 recenter 实现手动转向。
+  const normalizedGyroSweep = normalizeGyroSweepDeg(gyroSweepDeg);
+  const gyroEnabled = gyroActive && normalizedGyroSweep > 0;
   const isGyroActiveRef = useRef(false);
-  isGyroActiveRef.current = gyroActive;
+  isGyroActiveRef.current = gyroEnabled;
+  const gyroSweepRef = useRef(normalizedGyroSweep);
+  gyroSweepRef.current = normalizedGyroSweep;
   const gyroQuatRef = useRef(null);
+  const gyroZeroQuatRef = useRef(null);
   const recenterQuatRef = useRef(null);
+  const relGyroQuatRef = useRef(null);
+  const scaledGyroQuatRef = useRef(null);
+  const effectiveGyroQuatRef = useRef(null);
+  if (!relGyroQuatRef.current) {
+    relGyroQuatRef.current = new THREE.Quaternion();
+    scaledGyroQuatRef.current = new THREE.Quaternion();
+    effectiveGyroQuatRef.current = new THREE.Quaternion();
+  }
 
   useEffect(() => {
     if (initialMode) {
@@ -210,8 +241,12 @@ export default function InlineVrCanvas({
       animFrameRef.current = requestAnimationFrame(animate);
 
       if (isGyroActiveRef.current && recenterQuatRef.current && gyroQuatRef.current) {
-        // 陀螺仪模式：视图朝向 = 零点校准偏置 × 设备朝向
-        camera.quaternion.copy(recenterQuatRef.current).multiply(gyroQuatRef.current);
+        // 陀螺仪模式：视图朝向 = 零点校准偏置 × 生效设备朝向（相对零点旋转按灵敏度倍率缩放）
+        const eff = computeEffectiveGyroQuat(
+          gyroQuatRef.current,
+          gyroSensitivityFactor(gyroSweepRef.current)
+        );
+        camera.quaternion.copy(recenterQuatRef.current).multiply(eff);
       } else {
         latRef.current = Math.max(-85, Math.min(85, latRef.current));
         phiRef.current = THREE.MathUtils.degToRad(90 - latRef.current);
@@ -255,13 +290,15 @@ export default function InlineVrCanvas({
   }, [isActive, setupGeometry, vrMode, videoRef]);
 
   // 零点校准：把「当前持机朝向」定义为画面正中（即 2D 视角 lon=0/lat=0 的朝向）。
-  // recenter = 画面正中朝向 × 当前设备朝⁻¹，此后转手机即 1:1 转视角。
+  // recenter = 画面正中朝向 × 当前设备朝⁻¹；gyroZeroQuat 记下校准瞬间设备朝向，
+  // 渲染时把相对零点的旋转按灵敏度倍率缩放后叠加。
   const calibrateGyro = useCallback(() => {
     const deviceQ = gyroQuatRef.current;
     if (!deviceQ) return;
     const centerQ = new THREE.Quaternion().setFromRotationMatrix(
       new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), new THREE.Vector3(500, 0, 0), Y_AXIS)
     );
+    gyroZeroQuatRef.current = deviceQ.clone();
     recenterQuatRef.current = centerQ.multiply(deviceQ.clone().invert());
   }, []);
   const calibrateGyroRef = useRef(calibrateGyro);
@@ -274,7 +311,7 @@ export default function InlineVrCanvas({
 
   // Gyroscope / DeviceOrientation Listener on Mobile
   useEffect(() => {
-    if (!gyroActive) return;
+    if (!gyroEnabled) return;
 
     const handleDeviceOrientation = (e) => {
       if (e.alpha === null || e.beta === null || e.gamma === null) return;
@@ -293,15 +330,43 @@ export default function InlineVrCanvas({
     return () => {
       window.removeEventListener('deviceorientation', handleDeviceOrientation, true);
     };
-  }, [gyroActive]);
+  }, [gyroEnabled]);
 
-  // 陀螺仪开关由窗口底部按钮统一控制（受控 prop）；关闭时清掉校准偏置，回落到普通拖拽视角
+  // 陀螺仪关闭（含灵敏度=关闭）时清掉校准状态，回落到普通拖拽视角；
+  // 关闭瞬间把当前朝向换算回 lon/lat，避免画面跳回默认正前方
   useEffect(() => {
-    if (!gyroActive) {
+    if (!gyroEnabled) {
+      const cam = cameraRef.current;
+      if (gyroQuatRef.current && cam) {
+        const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+        const phi = Math.acos(Math.max(-1, Math.min(1, fwd.y)));
+        latRef.current = 90 - THREE.MathUtils.radToDeg(phi);
+        lonRef.current = THREE.MathUtils.radToDeg(Math.atan2(fwd.z, fwd.x));
+      }
       recenterQuatRef.current = null;
       gyroQuatRef.current = null;
+      gyroZeroQuatRef.current = null;
     }
-  }, [gyroActive]);
+  }, [gyroEnabled]);
+
+  // 灵敏度档位切换时以「当前设备朝向」为新零点重锚，保持当前画面朝向不跳
+  const prevGyroSweepRef = useRef(normalizedGyroSweep);
+  useLayoutEffect(() => {
+    const prevSweep = prevGyroSweepRef.current;
+    prevGyroSweepRef.current = normalizedGyroSweep;
+    if (prevSweep === normalizedGyroSweep) return;
+    if (!isGyroActiveRef.current || normalizedGyroSweep <= 0 || prevSweep <= 0) return;
+    const deviceQ = gyroQuatRef.current;
+    const zeroQ = gyroZeroQuatRef.current;
+    if (!deviceQ || !zeroQ || !recenterQuatRef.current) return;
+    const rel = zeroQ.clone().invert().multiply(deviceQ);
+    const scaled = new THREE.Quaternion();
+    scaleQuaternionAngle(rel, gyroSensitivityFactor(prevSweep), scaled);
+    const oldEff = zeroQ.clone().multiply(scaled);
+    const currentCam = recenterQuatRef.current.clone().multiply(oldEff);
+    gyroZeroQuatRef.current = deviceQ.clone();
+    recenterQuatRef.current = currentCam;
+  }, [normalizedGyroSweep]);
 
   // Pointer Drag to Look Around (Pitch & Yaw)
   const lastDragXRef = useRef(0);
@@ -331,8 +396,12 @@ export default function InlineVrCanvas({
       recenterQuatRef.current.premultiply(
         new THREE.Quaternion().setFromAxisAngle(Y_AXIS, dYaw)
       );
-      // 俯仰绕当前视图右轴旋转（recenter × gyro 的 X 轴），上下视角都能调
-      const totalQ = recenterQuatRef.current.clone().multiply(gyroQuatRef.current || new THREE.Quaternion());
+      // 俯仰绕当前视图右轴旋转（recenter × 生效朝向 的 X 轴），上下视角都能调
+      const eff = computeEffectiveGyroQuat(
+        gyroQuatRef.current || new THREE.Quaternion(),
+        gyroSensitivityFactor(gyroSweepRef.current)
+      );
+      const totalQ = recenterQuatRef.current.clone().multiply(eff);
       const rightAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(totalQ);
       recenterQuatRef.current.premultiply(
         new THREE.Quaternion().setFromAxisAngle(rightAxis, dPitch)

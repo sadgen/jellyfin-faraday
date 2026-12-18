@@ -9,7 +9,7 @@ const STORAGE_KEY = 'faraday_playback_defaults';
 
 export const PATROL_INTERVALS = [30, 45, 60, 90];
 
-// 陀螺仪灵敏度：全景/环视「扫完整幅」所需的手机转动角度，越小越灵敏
+// 陀螺仪灵敏度：全景/环视「扫完整幅」所需的手机转动角度，越小越灵敏；0 = 关闭
 export const GYRO_SWEEP_OPTIONS = [
   { id: 'off', label: '关闭', deg: 0 },
   { id: 'low', label: '低', deg: 180 },
@@ -17,6 +17,16 @@ export const GYRO_SWEEP_OPTIONS = [
   { id: 'high', label: '高', deg: 90 },
   { id: 'ultra', label: '极灵敏', deg: 30 }
 ];
+
+export const DEFAULT_GYRO_SWEEP_DEG = 90;
+
+// 0（关闭）是合法值，不能走 `value || 90` 回退：只有缺失/脏值才回落 90
+export function normalizeGyroSweepDeg(value) {
+  if (value === undefined || value === null || value === '') return DEFAULT_GYRO_SWEEP_DEG;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_GYRO_SWEEP_DEG;
+  return Math.max(0, Math.min(360, n));
+}
 
 // 手机默认打开方式：点开视频时浮窗默认进入的形态（仅手机端生效）
 export const MOBILE_OPEN_MODE_OPTIONS = [
@@ -34,7 +44,7 @@ export function getPlaybackDefaults() {
       autoDirectFallback: true,
       patrolMode: false,
       patrolIntervalSeconds: 45,
-      gyroSweepDeg: 90,
+      gyroSweepDeg: DEFAULT_GYRO_SWEEP_DEG,
       mobileOpenMode: 'crop'
     };
   }
@@ -50,7 +60,7 @@ export function getPlaybackDefaults() {
         autoDirectFallback: parsed.autoDirectFallback !== undefined ? !!parsed.autoDirectFallback : true,
         patrolMode: !!parsed.patrolMode,
         patrolIntervalSeconds: Number(parsed.patrolIntervalSeconds) || 45,
-        gyroSweepDeg: Number(parsed.gyroSweepDeg) || 90,
+        gyroSweepDeg: normalizeGyroSweepDeg(parsed.gyroSweepDeg),
         mobileOpenMode: parsed.mobileOpenMode === 'float' ? 'float' : 'crop'
       };
     }
@@ -63,7 +73,7 @@ export function getPlaybackDefaults() {
     autoDirectFallback: true,
     patrolMode: false,
     patrolIntervalSeconds: 45,
-    gyroSweepDeg: 90,
+    gyroSweepDeg: DEFAULT_GYRO_SWEEP_DEG,
     mobileOpenMode: 'crop'
   };
 }

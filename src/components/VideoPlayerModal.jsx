@@ -23,7 +23,7 @@ import { probeStreamStatus, describeVideoMediaError } from '../utils/playbackDia
 import { QUALITY_OPTIONS, PLAYBACK_SPEED_OPTIONS } from '../utils/qualityPresets';
 import { SEEK_SPEED_OPTIONS, getStoredSeekSpeed, setStoredSeekSpeed, getSeekStepSeconds } from '../utils/seekSettings';
 import { createSeekLock } from '../utils/seekLock';
-import { getPlaybackDefaults } from '../utils/playbackDefaults';
+import { getPlaybackDefaults, normalizeGyroSweepDeg } from '../utils/playbackDefaults';
 import { PlaybackSessionController } from '../utils/playbackSessionController';
 import {
   Play, Pause, Maximize,
@@ -1081,6 +1081,10 @@ export default function VideoPlayerModal({
                   nativePlayerBridge.enterVr();
                   return;
                 }
+                if (!isVrActive && typeof DeviceOrientationEvent !== 'undefined' &&
+                    typeof DeviceOrientationEvent.requestPermission === 'function') {
+                  DeviceOrientationEvent.requestPermission().catch(() => {});
+                }
                 setIsVrActive(!isVrActive);
               }}
               className={`px-2.5 py-1.5 rounded-lg border font-bold transition flex items-center gap-1.5 ${
@@ -1221,6 +1225,8 @@ export default function VideoPlayerModal({
               isActive={isVrActive}
               onClose={() => setIsVrActive(false)}
               initialMode={detectedVrMode}
+              gyroActive={normalizeGyroSweepDeg(playbackDefaults.gyroSweepDeg) > 0}
+              gyroSweepDeg={playbackDefaults.gyroSweepDeg}
             />
           )}
 

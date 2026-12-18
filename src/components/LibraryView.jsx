@@ -3133,7 +3133,7 @@ export default function LibraryView({
 
                   {/* 1. Default Quality */}
                   <div className="flex flex-col gap-1.5">
-                      <span className="text-[11px] text-cyan-300 font-bold">🧭 陀螺仪灵敏度（转动多少度扫完整幅全景）</span>
+                      <span className="text-[11px] text-cyan-300 font-bold" title="三屏全景平移：转动多少度扫完整幅；VR 视点：高=1:1，低=0.5×，中=0.75×，极灵敏=3×">🧭 陀螺仪灵敏度（三屏全景 / VR 视点；关闭=都停用）</span>
                       <div className="grid grid-cols-5 gap-1">
                         {GYRO_SWEEP_OPTIONS.map(o => (
                           <button
